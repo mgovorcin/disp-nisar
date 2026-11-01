@@ -223,13 +223,15 @@ def _prepare_pair(
     -------
     dict[str, Path]
         Prepared complex observations A and D = A * conjugate(B), their
-        correlation and similarity layers, and common donor/inside masks.
+        correlation and similarity layers, and the D donor and footprint masks.
 
     Notes
     -----
-    A is resampled as unit phasors onto B. Both observations use identical
-    donor support. Interior non-donors receive unit placeholders with zero
-    quality; pixels outside the footprint receive zero complex values.
+    A is resampled as unit phasors onto B. A keeps its own support, so a pixel
+    lost only on B still connects A during unwrapping. D needs both bands, and
+    the donor mask is D's support. Interior pixels without support receive unit
+    placeholders with zero quality; pixels outside the footprint receive zero
+    complex values.
     Partial rasters are renamed only after every writer has closed.
 
     """
@@ -349,15 +351,15 @@ def _prepare_pair(
             # Footprint and donor support are distinct.
             inside = (average_to_window(ia, source, sw, target, win) > 0) & ib
 
-            donor = (
+            good_a = (
                 inside
                 & good_a
-                & gb
                 & np.isfinite(ua)
                 & (np.abs(ua) > 0)
                 & np.isfinite(qa)
                 & np.isfinite(sa)
             )
+            donor = good_a & gb
 
             ub = np.zeros(zb.shape, dtype=np.complex64)
             np.divide(zb, np.abs(zb), out=ub, where=gb)
@@ -366,11 +368,10 @@ def _prepare_pair(
             d_cor = np.clip(qa * qb, 0, 1)
             d_sim = np.minimum(sa, sb)
 
-            # Use identical donor support for both prepared observations.
             # 1+0j: interior placeholder; 0+0j: outside the footprint.
             a_ifg = np.where(
                 inside,
-                np.where(donor, ua, 1 + 0j),
+                np.where(good_a, ua, 1 + 0j),
                 0 + 0j,
             )
             d_ifg = np.where(
@@ -382,9 +383,9 @@ def _prepare_pair(
             data = {
                 "A_ifg": a_ifg,
                 "D_ifg": d_ifg,
-                "A_cor": np.where(donor, qa, 0),
+                "A_cor": np.where(good_a, qa, 0),
                 "D_cor": np.where(donor, d_cor, 0),
-                "A_sim": np.where(donor, sa, 0),
+                "A_sim": np.where(good_a, sa, 0),
                 "D_sim": np.where(donor, d_sim, 0),
                 "donor": donor,
                 "inside": inside,
@@ -485,7 +486,7 @@ def _unwrap_pair(
         if unwrap_method == "whirlwind" and hasattr(cfg, "whirlwind_options"):
             # Recent Dolphin routes interpolation through Whirlwind itself.
             # Similarity has already been enforced in the prepared donor mask;
-            # non-donors have zero correlation in both prepared observations.
+            # unsupported pixels have zero correlation in their own observation.
             cfg.whirlwind_options.interpolate = True
             cfg.whirlwind_options.interp_cutoff = (
                 cfg.preprocess_options.interpolation_cor_threshold

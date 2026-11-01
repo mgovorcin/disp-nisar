@@ -221,6 +221,25 @@ def test_correction_returns_the_known_ionosphere(stack, unwrap_calls, product):
     np.testing.assert_allclose(correction[interior], expected[interior], atol=1e-3)
 
 
+@pytest.mark.usefixtures("unwrap_calls")
+def test_a_keeps_its_support_where_only_b_is_lost(stack):
+    name = f"{DATES[0]}_{DATES[1]}"
+    lost_on_b = (slice(10, 30), slice(10, 30))
+    cor_b = np.full(SHAPE_B, 0.9, "f4")
+    cor_b[lost_on_b] = 0.0
+    _write(stack["out_dir"].parent / "B" / f"{name}.cor.tif", cor_b, TRANSFORM_B)
+
+    run_main_diff_estimation(**stack, options=_options(keep_intermediates=True))
+
+    pair = stack["out_dir"] / "pairs" / name
+    interior = (slice(15, 25), slice(15, 25))
+    assert (_read(pair / "A_cor.tif")[interior] > 0).all()
+    # A carries its own phase there, not the unit placeholder
+    assert (np.angle(_read(pair / "A_ifg.tif")[interior]) != 0).any()
+    assert (_read(pair / "D_cor.tif")[interior] == 0).all()
+    assert (_read(pair / "donor.tif")[interior] == 0).all()
+
+
 def test_resume_reuses_finished_work(stack, unwrap_calls):
     first = run_main_diff_estimation(**stack, options=_options())
     before = _read(first[0])
