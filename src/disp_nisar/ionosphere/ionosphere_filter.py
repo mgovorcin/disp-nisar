@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy import ndimage as ndi
+from scipy.signal import oaconvolve
 
 from .options import IonosphereFilterOptions, IonosphereOptions
 from .utils import _nn_fill, smooth_iono
@@ -61,9 +62,27 @@ def _gaussian_kernel(sigma: float, truncate: float) -> np.ndarray:
     return kernel / kernel.sum()
 
 
+_FFT_MIN_TAPS = 64
+
+
 def _convolve(array: np.ndarray, kernels: tuple[np.ndarray, ...]) -> np.ndarray:
+    """Separable convolution with zero padding, the same size as `array`.
+
+    Kernels of at least `_FFT_MIN_TAPS` taps on finite input use overlap-add FFT.
+    Pixels farther than the kernel's radius from any nonzero input are exactly 0.
+    """
+    array = np.asarray(array, dtype=np.float64)
     for axis, kernel in enumerate(kernels):
-        array = ndi.convolve1d(array, kernel, axis=axis, mode="constant", cval=0.0)
+        if kernel.size < _FFT_MIN_TAPS or not np.isfinite(array).all():
+            array = ndi.convolve1d(array, kernel, axis=axis, mode="constant", cval=0.0)
+            continue
+        reach = ndi.maximum_filter1d(
+            (array != 0).astype(np.uint8), kernel.size, axis=axis, mode="constant"
+        )
+        shape = [1] * array.ndim
+        shape[axis] = kernel.size
+        smoothed = oaconvolve(array, kernel.reshape(shape), mode="same")
+        array = np.where(reach > 0, smoothed, 0.0)
     return array
 
 

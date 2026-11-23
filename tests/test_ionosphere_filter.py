@@ -3,6 +3,9 @@ import pytest
 from pydantic import ValidationError
 
 from disp_nisar.ionosphere.ionosphere_filter import (
+    _convolve,
+    _gaussian_kernel,
+    _normalized_filter,
     apply_ionosphere_filter,
     filter_cache_signature,
 )
@@ -150,3 +153,48 @@ def test_cache_signature_tracks_settings_and_raw_file(tmp_path):
 def test_filter_options_reject_bad_values(field, value, message):
     with pytest.raises(ValidationError, match=message):
         IonosphereFilterOptions(**{field: value})
+
+
+def _direct(array, kernels):
+    from scipy import ndimage as ndi
+
+    for axis, kernel in enumerate(kernels):
+        array = ndi.convolve1d(array, kernel, axis=axis, mode="constant", cval=0.0)
+    return array
+
+
+def test_long_kernel_convolution_matches_direct_and_keeps_exact_zeros():
+    rng = np.random.default_rng(0)
+    array = np.zeros((300, 260))
+    array[100:140, 90:150] = rng.normal(size=(40, 60))
+    kernel = _gaussian_kernel(20.0, 4.0)
+    assert kernel.size >= 64
+    out = _convolve(array, (kernel, kernel))
+    expected = _direct(array, (kernel, kernel))
+    np.testing.assert_allclose(out, expected, rtol=0, atol=1e-12)
+    np.testing.assert_array_equal(out == 0, expected == 0)
+
+
+def test_long_kernel_normalized_filter_is_nan_beyond_its_reach():
+    rng = np.random.default_rng(1)
+    values = rng.normal(size=(500, 500))
+    weights = np.zeros_like(values)
+    weights[:150, :150] = 100.0
+    kernel = _gaussian_kernel(20.0, 4.0)
+    out = _normalized_filter(values, weights, (kernel, kernel))
+    radius = kernel.size // 2
+    assert np.isnan(out[150 + radius :, :]).all()
+    assert np.isnan(out[:, 150 + radius :]).all()
+    assert np.isfinite(out[: 150 + radius, : 150 + radius]).all()
+
+
+def test_long_kernel_convolution_with_nan_matches_direct():
+    array = np.zeros((200, 200))
+    array[50, 50] = np.nan
+    array[120, 120] = 1.0
+    kernel = _gaussian_kernel(20.0, 4.0)
+    out = _convolve(array, (kernel, kernel))
+    expected = _direct(array, (kernel, kernel))
+    np.testing.assert_array_equal(np.isnan(out), np.isnan(expected))
+    finite = np.isfinite(expected)
+    np.testing.assert_allclose(out[finite], expected[finite], rtol=0, atol=1e-12)
