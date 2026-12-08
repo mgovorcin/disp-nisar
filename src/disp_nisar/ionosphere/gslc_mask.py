@@ -12,6 +12,8 @@ from affine import Affine
 from dolphin import io
 from dolphin.io._core import read_nisar_grid_metadata
 from rasterio.crs import CRS
+from rasterio.enums import Resampling
+from rasterio.warp import reproject
 from rasterio.windows import Window
 
 from ._main_diff_io import (
@@ -158,4 +160,71 @@ def prepare_gslc_mask_cache(
                 fd.write(inside.astype("uint8"), 1, window=win)
     for name in outputs:
         temporary[name].replace(outputs[name])
+    return outputs
+
+
+def read_land_mask(land_file: Path, grid: Grid) -> np.ndarray:
+    """Read a land mask onto ``grid`` by nearest neighbour.
+
+    Parameters
+    ----------
+    land_file : Path
+        Raster where 0 marks water. Nodata and pixels outside the raster
+        count as land.
+    grid : Grid
+        Target grid.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array, True on land.
+
+    """
+    out = np.ones((grid.height, grid.width), np.uint8)
+    with rasterio.open(land_file) as src:
+        reproject(
+            rasterio.band(src, 1),
+            out,
+            dst_transform=grid.transform,
+            dst_crs=grid.crs,
+            resampling=Resampling.nearest,
+            init_dest_nodata=False,
+        )
+    return out != 0
+
+
+def apply_land_mask(
+    masks: dict[str, Path], land: np.ndarray, resume: bool = True
+) -> dict[str, Path]:
+    """Write copies of cached masks with water set to 0.
+
+    Parameters
+    ----------
+    masks : dict[str, Path]
+        Cached masks of one date and band, by kind.
+    land : np.ndarray
+        Boolean land mask on the masks' grid.
+    resume : bool
+        Reuse existing copies.
+
+    Returns
+    -------
+    dict[str, Path]
+        The masked copies, ``<name>_land.tif`` next to each input, by kind.
+
+    """
+    outputs = {k: p.with_name(f"{p.stem}_land.tif") for k, p in masks.items()}
+    for kind, path in masks.items():
+        output = outputs[kind]
+        if resume and output.is_file():
+            continue
+        with rasterio.open(path) as src:
+            profile = src.profile
+            data = src.read(1)
+        if data.shape != land.shape:
+            raise ValueError(f"{path.name}: shape {data.shape} != land {land.shape}")
+        temporary = output.with_name(f"{output.stem}.partial.tif")
+        with rasterio.open(temporary, "w", **profile) as dst:
+            dst.write(np.where(land, data, 0).astype(data.dtype), 1)
+        temporary.replace(output)
     return outputs

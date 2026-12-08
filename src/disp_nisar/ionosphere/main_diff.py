@@ -42,7 +42,7 @@ from ._main_diff_io import (
     read_window,
 )
 from .dlooks import unwrap_d_coarse
-from .gslc_mask import prepare_gslc_mask_cache
+from .gslc_mask import apply_land_mask, prepare_gslc_mask_cache, read_land_mask
 from .inversion import build_design_matrix, invert_common_phase_block
 from .ionosphere_filter import (
     apply_ionosphere_filter,
@@ -1117,6 +1117,7 @@ def run_main_diff_estimation(
     options: IonosphereOptions,
     incidence_file: Path | None = None,
     strict_network: bool = True,
+    land_mask_file: Path | None = None,
 ) -> list[Path]:
     """Run A/(A-B) ionosphere processing under an output lock.
 
@@ -1144,6 +1145,8 @@ def run_main_diff_estimation(
     strict_network : bool
         Require identical A and B networks. Forward runs turn this off to use the
         common real-date pairs, since A carries compressed SLCs and B does not.
+    land_mask_file : Path, optional
+        Land mask (0 = water) on any grid. Required by options.mask_water.
 
     Returns
     -------
@@ -1154,6 +1157,8 @@ def run_main_diff_estimation(
     ------
     RuntimeError
         If another process already holds the output-directory lock.
+    ValueError
+        If options.mask_water is set without a land mask.
 
     Notes
     -----
@@ -1163,6 +1168,8 @@ def run_main_diff_estimation(
     """
     import fcntl
 
+    if options.mask_water and land_mask_file is None:
+        raise ValueError("ionosphere_options.mask_water needs a land mask file")
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "run.lock").open("a") as lock:
@@ -1185,6 +1192,7 @@ def run_main_diff_estimation(
             options,
             incidence_file,
             strict_network,
+            land_mask_file if options.mask_water else None,
         )
 
 
@@ -1197,6 +1205,7 @@ def _settings_record(
     f_B: float,
     unwrap_options: UnwrapOptions,
     options: IonosphereOptions,
+    land_mask_file: Path | None = None,
 ) -> dict:
     """Describe everything the masks, unwraps, and inversion depend on.
 
@@ -1211,6 +1220,7 @@ def _settings_record(
         *band_b.correlations,
         band_b.similarity,
         *gslc_by_date.values(),
+        *([land_mask_file] if land_mask_file is not None else []),
     ]
     stats = {str(Path(p).resolve()): Path(p).stat() for p in inputs}
     return {
@@ -1565,6 +1575,7 @@ def _run_locked(
     options: IonosphereOptions,
     incidence_file: Path | None,
     strict_network: bool,
+    land_mask_file: Path | None = None,
 ) -> list[Path]:
     """Process the A/B network while the caller holds the lock.
 
@@ -1590,6 +1601,8 @@ def _run_locked(
         Incidence-angle raster used by the robust filter.
     strict_network : bool
         Require identical A and B networks, rather than their common real-date pairs.
+    land_mask_file : Path or None
+        Land mask applied to the cached masks of both bands, if given.
 
     Returns
     -------
@@ -1669,7 +1682,15 @@ def _run_locked(
     _check_settings(
         out_dir,
         _settings_record(
-            band_a, band_b, gslc_by_date, reference_a, f_A, f_B, unwrap_options, options
+            band_a,
+            band_b,
+            gslc_by_date,
+            reference_a,
+            f_A,
+            f_B,
+            unwrap_options,
+            options,
+            land_mask_file,
         ),
         options.resume,
     )
@@ -1700,6 +1721,13 @@ def _run_locked(
         if need_masks
         else {}
     )
+    if cached_masks and land_mask_file is not None:
+        land = {b: read_land_mask(Path(land_mask_file), grids[b]) for b in ("A", "B")}
+        cached_masks = {
+            key: apply_land_mask(paths, land[key[1]], options.resume)
+            for key, paths in cached_masks.items()
+        }
+        del land
     tasks = []
     for pair in [] if inversion_ready else pairs:
         inputs = {n: m[pair] for n, m in maps.items()}

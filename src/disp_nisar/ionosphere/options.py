@@ -200,6 +200,13 @@ class IonosphereOptions(YamlModel):
             "Column erosion in pixels, used if filtering.donor_erosion_px is None"
         ),
     )
+    mask_water: bool = Field(
+        False,
+        description=(
+            "Remove water from the donors and the unwrapping footprint of both bands,"
+            " so neither band is unwrapped across water. Needs a land mask"
+        ),
+    )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)
     nlooks: float = Field(
         5.0,

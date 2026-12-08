@@ -26,6 +26,7 @@
   "keep_intermediates": false,
   "mask_erosion_px": 3,
   "mask_reduction": "all_valid",
+  "mask_water": false,
   "mask_work_mb": 128,
   "method": "main_side",
   "min_phasor_magnitude": 0.1,

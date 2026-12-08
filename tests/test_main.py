@@ -239,6 +239,11 @@ def test_main_diff_workflow_passes_both_bands_and_the_reference(main_diff_run):
     ]
 
 
+def test_main_diff_workflow_passes_the_prepared_mask_as_land(main_diff_run):
+    _run_workflow(main_diff_run)
+    assert main_diff_run.estimation["land_mask_file"] == "prepared_mask.tif"
+
+
 def test_main_diff_workflow_passes_the_incidence_layer(main_diff_run):
     _run_workflow(main_diff_run)
     assert main_diff_run.estimation["incidence_file"] == Path("incidence.tif")
