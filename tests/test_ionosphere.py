@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from disp_nisar.ionosphere import build_design_matrix, invert_ifg_to_timeseries
 
@@ -60,3 +61,47 @@ def test_invert_ifg_to_timeseries():
     result = invert_ifg_to_timeseries(ifg_stack, A)
     assert result.shape == ts_true.shape
     np.testing.assert_allclose(result, ts_true, atol=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# Units of the correction layer handed to the product
+# ---------------------------------------------------------------------------
+WAVELENGTH_L = 0.2420  # m, NISAR freqA at 1239 MHz
+
+
+def _georef_template(path, shape=(4, 5)):
+    from dolphin import io
+
+    io.write_arr(
+        arr=np.zeros(shape, dtype="float32"),
+        output_name=path,
+        geotransform=[500000.0, 30.0, 0.0, 4000000.0, 0.0, -30.0],
+        projection=32611,
+    )
+    return path
+
+
+def test_gunw_ionosphere_converted_from_radians():
+    from disp_nisar.main import _ionosphere_to_meters
+
+    iono_rad = np.full((3, 3), 2.0, dtype="float32")
+    out = _ionosphere_to_meters(iono_rad, from_gunw=True, wavelength=WAVELENGTH_L)
+    np.testing.assert_allclose(out, 2.0 * WAVELENGTH_L / (4 * np.pi), rtol=1e-6)
+
+
+def test_split_spectrum_layer_reaches_product_in_meters(tmp_path):
+    """A 10 cm split-spectrum layer must stay 10 cm, not shrink by λ/4π."""
+    from dolphin import io
+
+    from disp_nisar.ionosphere import write_tif
+    from disp_nisar.main import _ionosphere_to_meters
+
+    like = _georef_template(tmp_path / "like.tif")
+    iono_path = tmp_path / "20251202_20251214_iono.tif"
+    # Same writer and units that run_ionosphere_estimation uses.
+    write_tif(iono_path, np.full((4, 5), 0.10, dtype="float32"), like, units="meters")
+
+    out = _ionosphere_to_meters(
+        io.load_gdal(iono_path), from_gunw=False, wavelength=WAVELENGTH_L
+    )
+    np.testing.assert_allclose(out, 0.10, rtol=1e-6)

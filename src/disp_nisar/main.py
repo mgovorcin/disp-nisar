@@ -659,6 +659,37 @@ def create_products(
         )
 
 
+def _ionosphere_to_meters(
+    iono: np.ndarray, from_gunw: bool, wavelength: float
+) -> np.ndarray:
+    """Return an ionosphere correction layer in metres.
+
+    Only the GUNW ionosphere phase screens are in radians and need the
+    ``wavelength / 4pi`` conversion. The split-spectrum estimates from the
+    frequencyA/frequencyB GSLCs (main-side or main-diff) are already written in
+    metres; scaling them again shrinks the correction about 50x at L-band.
+
+    Parameters
+    ----------
+    iono : np.ndarray
+        Ionosphere layer as read from the correction raster.
+    from_gunw : bool
+        True when the layer was read from GUNW files (radians), False when it
+        was estimated with the split-spectrum method (metres).
+    wavelength : float
+        Radar wavelength in metres.
+
+    Returns
+    -------
+    np.ndarray
+        The layer in metres.
+
+    """
+    if from_gunw:
+        return iono * (wavelength / (4.0 * np.pi))
+    return iono
+
+
 def _assert_dates_match(
     disp_date_keys: set[tuple[datetime, ...]], test_paths: Iterable[Path], name: str
 ) -> None:
@@ -1037,9 +1068,11 @@ def process_product(
             files.unwrapped,
             resample_alg="bilinear",
         )
-        iono_radians = io.load_gdal(warped_iono)
-        iono_radians *= wavelength / (4.0 * np.pi)
-        corrections["ionosphere"] = iono_radians
+        corrections["ionosphere"] = _ionosphere_to_meters(
+            io.load_gdal(warped_iono),
+            from_gunw=bool(pge_runconfig.dynamic_ancillary_file_group.gunw_files),
+            wavelength=wavelength,
+        )
     else:
         logger.warning(
             "Missing ionospheric correction for %s. Creating empty layer.",
