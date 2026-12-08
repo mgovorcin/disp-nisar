@@ -16,7 +16,7 @@ phase_linking:
   half_window:
     # Half window size (in pixels) for x direction.
     #   Type: integer.
-    x: 15
+    x: 1
     # Half window size (in pixels) for y direction.
     #   Type: integer.
     y: 15
@@ -254,8 +254,8 @@ output_options:
   #   input resolution of [5, 10] into an output resolution of [20, 20].
   #   Type: object.
   strides:
-    x: 6
-    y: 6
+    x: 1
+    y: 8
   # Area of interest: [left, bottom, right, top] coordinates. e.g.
   #   `bbox=[-150.2,65.0,-150.1,65.5]`.
   #   Type: array | null.
