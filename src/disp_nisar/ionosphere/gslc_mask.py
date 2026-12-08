@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zlib
 from pathlib import Path
 
 import h5py
@@ -27,7 +28,15 @@ def _intervals(origin, step, dst_origin, dst_step, n):
     )
 
 
+def _tiles(lo, hi):
+    return bool(np.all(hi > lo) and np.all(lo[1:] == hi[:-1]))
+
+
 def _sums(a, r0, r1, c0, c1):
+    if _tiles(r0, r1) and _tiles(c0, c1):
+        a = a[r0[0] : r1[-1], c0[0] : c1[-1]]
+        rows = np.add.reduceat(a, r0 - r0[0], axis=0, dtype=np.int32)
+        return np.add.reduceat(rows, c0 - c0[0], axis=1, dtype=np.int64)
     ii = np.zeros((a.shape[0] + 1, a.shape[1] + 1), np.int64)
     np.cumsum(a, axis=0, dtype=np.int64, out=ii[1:, 1:])
     np.cumsum(ii[1:, 1:], axis=1, out=ii[1:, 1:])
@@ -37,6 +46,80 @@ def _sums(a, r0, r1, c0, c1):
         - ii[r1[:, None], c0]
         + ii[r0[:, None], c0]
     )
+
+
+class ChunkReader:
+    """Read 2-D regions of a chunked, gzip-compressed uint8 HDF5 dataset.
+
+    Chunks are fetched with ``read_direct_chunk`` and inflated with ``zlib``;
+    identical compressed payloads are inflated once. Unallocated chunks read as
+    the dataset fill value. Datasets with any other storage fall back to h5py
+    slicing.
+    """
+
+    def __init__(self, dataset, cache_mb: int = 256):
+        """Wrap ``dataset``, caching up to ``cache_mb`` of inflated chunks."""
+        self.dataset = dataset
+        self.shape = dataset.shape
+        self.dtype = dataset.dtype
+        self.name = dataset.name
+        self.direct = (
+            dataset.ndim == 2
+            and dataset.chunks is not None
+            and dataset.dtype.itemsize == 1
+            and dataset.compression in (None, "gzip")
+            and not dataset.fletcher32
+            and not dataset.scaleoffset
+            and set(dataset._filters) <= {"gzip", "shuffle"}
+        )
+        if not self.direct:
+            return
+        self.chunks = dataset.chunks
+        plist = dataset.id.get_create_plist()
+        filters = [plist.get_filter(i)[0] for i in range(plist.get_nfilters())]
+        self.gzip_bit = (
+            1 << filters.index(h5py.h5z.FILTER_DEFLATE)
+            if h5py.h5z.FILTER_DEFLATE in filters
+            else 0
+        )
+        fill = dataset.fillvalue
+        self.fill = np.full(self.chunks, 0 if fill is None else fill, self.dtype)
+        self.allocated = set()
+        dataset.id.chunk_iter(lambda info: self.allocated.add(info.chunk_offset))
+        self.cache: dict[bytes, np.ndarray] = {}
+        self.cache_limit = max(1, cache_mb * 1024**2 // self.fill.nbytes)
+
+    def _chunk(self, offset):
+        if offset not in self.allocated:
+            return self.fill
+        mask, payload = self.dataset.id.read_direct_chunk(offset)
+        chunk = self.cache.get(payload)
+        if chunk is None:
+            inflate = self.gzip_bit and not mask & self.gzip_bit
+            raw = zlib.decompress(payload) if inflate else payload
+            chunk = np.frombuffer(raw, self.dtype).reshape(self.chunks)
+            if len(self.cache) >= self.cache_limit:
+                self.cache.clear()
+            self.cache[payload] = chunk
+        return chunk
+
+    def __getitem__(self, key):
+        if not self.direct:
+            return self.dataset[key]
+        rows, cols = key
+        r0, r1, _ = rows.indices(self.shape[0])
+        c0, c1, _ = cols.indices(self.shape[1])
+        out = np.empty((max(r1 - r0, 0), max(c1 - c0, 0)), self.dtype)
+        ch, cw = self.chunks
+        for cr in range(r0 // ch * ch, r1, ch):
+            for cc in range(c0 // cw * cw, c1, cw):
+                chunk = self._chunk((cr, cc))
+                ya, yb = max(r0, cr), min(r1, cr + ch)
+                xa, xb = max(c0, cc), min(c1, cc + cw)
+                out[ya - r0 : yb - r0, xa - c0 : xb - c0] = chunk[
+                    ya - cr : yb - cr, xa - cc : xb - cc
+                ]
+        return out
 
 
 def reduce_gslc_mask(dataset, source: Grid, target: Grid, mode: str, tile_size: int):
@@ -71,7 +154,9 @@ def reduce_gslc_mask(dataset, source: Grid, target: Grid, mode: str, tile_size: 
         inside = good.copy()
         if ey > ry and ex > cx:
             a = np.asarray(dataset[ry:ey, cx:ex])
-            if not np.issubdtype(a.dtype, np.integer) or np.any((a < 0) | (a > 255)):
+            if a.dtype != np.uint8 and (
+                not np.issubdtype(a.dtype, np.integer) or np.any((a < 0) | (a > 255))
+            ):
                 values = np.unique(a)
                 raise ValueError(
                     f"Expected uint8 GSLC subswath codes; got dtype={a.dtype}, "
@@ -131,10 +216,34 @@ def prepare_gslc_mask_cache(
             rasterio.open(temporary["inside"], "w", **grid.profile("uint8")) as fd,
         ):
             for win, valid, inside in reduce_gslc_mask(
-                g["mask"], native, grid, mode, tile
+                ChunkReader(g["mask"]), native, grid, mode, tile
             ):
                 vd.write(valid.astype("uint8"), 1, window=win)
                 fd.write(inside.astype("uint8"), 1, window=win)
     for name in outputs:
         temporary[name].replace(outputs[name])
     return outputs
+
+
+def _prepare_one(kwargs):
+    return prepare_gslc_mask_cache(**kwargs)
+
+
+def prepare_gslc_mask_caches(
+    jobs: dict, n_workers: int = 1, **kwargs
+) -> dict[object, dict[str, Path]]:
+    """Run `prepare_gslc_mask_cache` for each ``key: (source, band)`` in ``jobs``.
+
+    Uses ``n_workers`` spawned processes; ``kwargs`` are passed to every call.
+    """
+    calls = {k: dict(source=s, band=b, **kwargs) for k, (s, b) in jobs.items()}
+    if n_workers <= 1 or len(calls) <= 1:
+        return {k: _prepare_one(c) for k, c in calls.items()}
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    with ProcessPoolExecutor(
+        min(n_workers, len(calls)), mp_context=mp.get_context("spawn")
+    ) as ex:
+        futures = {k: ex.submit(_prepare_one, c) for k, c in calls.items()}
+        return {k: f.result() for k, f in futures.items()}
