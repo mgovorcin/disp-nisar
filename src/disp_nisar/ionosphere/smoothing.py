@@ -98,6 +98,20 @@ def _upsample(x: np.ndarray, k: int, shape: tuple[int, int]) -> np.ndarray:
     return np.repeat(np.repeat(x, k, 0), k, 1)[: shape[0], : shape[1]]
 
 
+def _upsample_linear(x: np.ndarray, k: int, shape: tuple[int, int]) -> np.ndarray:
+    """Bilinearly interpolate block centres of `x` (NaN = no data) onto `shape`."""
+    yy = (np.arange(shape[0]) + 0.5) / k - 0.5
+    xx = (np.arange(shape[1]) + 0.5) / k - 0.5
+    coords = np.meshgrid(yy, xx, indexing="ij")
+    finite = np.isfinite(x)
+    num = ndimage.map_coordinates(
+        np.where(finite, x, 0.0), coords, order=1, mode="nearest"
+    )
+    den = ndimage.map_coordinates(finite.astype(float), coords, order=1, mode="nearest")
+    with np.errstate(all="ignore"):
+        return np.where(den > 0.5, num / den, np.nan)
+
+
 def background_clip(
     x: np.ndarray,
     ok: np.ndarray,
@@ -124,7 +138,7 @@ def background_clip(
     den = ndimage.gaussian_filter(m.astype(float), smooth_blocks, mode="constant")
     with np.errstate(all="ignore"):
         coarse = np.where(den > 1e-3, num / den, np.nan)
-    background = _upsample(coarse, k, (h, w))
+    background = _upsample_linear(coarse, k, (h, w))
     dev = np.abs(x - background)
     kept = ok & np.isfinite(background) & (dev <= max_dev)
     kept = ndimage.binary_erosion(kept, iterations=1) | (

@@ -52,6 +52,16 @@ def test_background_clip_drops_bullseye_seed_only():
     assert np.nanmax(np.abs(bg)) < 0.2
 
 
+def test_background_clip_keeps_a_smooth_ramp_across_block_edges():
+    k = 50
+    x = np.tile(0.02 * np.arange(1500.0), (1500, 1))  # 1 rad per block
+    ok = np.ones(x.shape, bool)
+    kept, bg = background_clip(x, ok, block_px=k, max_dev=0.4)
+    inner = (slice(4 * k, -4 * k), slice(4 * k, -4 * k))
+    assert kept[inner].all()
+    assert np.abs(bg - x)[inner].max() < 0.05
+
+
 def test_empirical_noise_and_weights():
     rng = np.random.default_rng(1)
     shape = (200, 200)
