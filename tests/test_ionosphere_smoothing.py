@@ -8,6 +8,7 @@ from disp_nisar.ionosphere.options import IonosphereFilterOptions, IonosphereOpt
 from disp_nisar.ionosphere.smoothing import (
     background_clip,
     empirical_noise,
+    flag_detached_pieces,
     near_range_band,
     noise_weights,
     normalized_convolution,
@@ -245,3 +246,80 @@ def test_dispatch_excludes_pixels_by_their_noise():
 
     assert np.nanmax(excluded) < 1.1
     assert np.nanmax(kept) > 2.0
+
+
+def _island_scene(offset):
+    rows, cols = np.mgrid[:300, :300]
+    plane = 0.01 * rows - 0.004 * cols + 1e-5 * cols**2
+    footprint = cols < 200
+    island = (rows > 120) & (rows < 160) & (cols > 250) & (cols < 290)
+    footprint |= island
+    phase = np.where(footprint, plane + 0.3 * np.sin(rows / 15.0), np.nan)
+    phase[island] = plane[island] + offset
+    return plane, phase, footprint, island
+
+
+def test_detached_piece_off_level_is_flagged_and_takes_the_fit():
+    plane, phase, footprint, island = _island_scene(3.0)
+    flags = np.zeros(phase.shape, dtype=bool)
+    options = _robust(sigma_m=(200.0, 200.0), robust_island_sigma=2.0)
+    out = apply_ionosphere_filter(
+        phase,
+        donor_mask=np.isfinite(phase),
+        footprint=footprint,
+        pixel_size_m=(40.0, 40.0),
+        options=options,
+        flag_out=flags,
+    )
+    np.testing.assert_array_equal(flags, island)
+    np.testing.assert_allclose(out[island], plane[island], atol=0.3)
+
+
+def test_detached_piece_at_level_keeps_its_own_screen():
+    plane, phase, footprint, island = _island_scene(0.0)
+    flags = np.ones(phase.shape, dtype=bool)
+    off = _robust(sigma_m=(200.0, 200.0))
+    on = _robust(sigma_m=(200.0, 200.0), robust_island_sigma=2.0)
+    kwargs = {
+        "donor_mask": np.isfinite(phase),
+        "footprint": footprint,
+        "pixel_size_m": (40.0, 40.0),
+    }
+    expected = apply_ionosphere_filter(phase, options=off, **kwargs)
+    out = apply_ionosphere_filter(phase, options=on, flag_out=flags, **kwargs)
+    assert not flags.any()
+    np.testing.assert_array_equal(out, expected)
+
+
+def test_detached_piece_flag_is_off_by_default():
+    _, phase, footprint, island = _island_scene(3.0)
+    flags = np.ones(phase.shape, dtype=bool)
+    out = apply_ionosphere_filter(
+        phase,
+        donor_mask=np.isfinite(phase),
+        footprint=footprint,
+        pixel_size_m=(40.0, 40.0),
+        options=_robust(sigma_m=(200.0, 200.0), robust_clip_cycles=None),
+        flag_out=flags,
+    )
+    assert not flags.any()
+    assert np.nanmedian(out[island] - phase[island]) == pytest.approx(0.0, abs=0.05)
+
+
+def test_large_detached_piece_is_not_checked():
+    plane, phase, footprint, island = _island_scene(3.0)
+    flagged, _, records = flag_detached_pieces(
+        phase, np.isfinite(phase), footprint, 25, 2.0, max_fraction=0.01
+    )
+    assert not flagged.any()
+    assert records == []
+
+
+def test_detached_piece_records_its_offset():
+    _, phase, footprint, island = _island_scene(-3.0)
+    flagged, surface, records = flag_detached_pieces(
+        phase, np.isfinite(phase), footprint, 25, 2.0
+    )
+    assert len(records) == 1
+    assert records[0]["flagged"]
+    assert records[0]["offset"] == pytest.approx(-3.0, abs=0.3)

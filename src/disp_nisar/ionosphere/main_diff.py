@@ -1501,6 +1501,12 @@ def _filter_and_export(
                 options.filtering.method,
                 options.filtering.model_dump(mode="json"),
             )
+            flags = (
+                np.zeros(iono.shape, dtype=bool)
+                if options.filtering.method == "robust"
+                and options.filtering.robust_island_sigma is not None
+                else None
+            )
             iono_filled = apply_ionosphere_filter(
                 iono,
                 donor_mask=trusted,
@@ -1517,7 +1523,23 @@ def _filter_and_export(
                     if "near_range" in robust_layers
                     else None
                 ),
+                flag_out=flags,
             )
+            if flags is not None:
+                logger.info(
+                    "%s: %d pixels in flagged detached pieces",
+                    name,
+                    np.count_nonzero(flags),
+                )
+                io.write_arr(
+                    arr=flags.astype(np.uint8),
+                    output_name=filled_path.with_name(f"{name}_island_flag.tif"),
+                    like_filename=src,
+                    dtype="uint8",
+                    nbands=1,
+                    nodata=None,
+                    options=WORKING_TIFF_OPTIONS,
+                )
             logger.info(
                 "%s: ionosphere valid before=%d, after=%d",
                 name,

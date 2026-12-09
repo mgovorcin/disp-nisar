@@ -110,6 +110,25 @@ class IonosphereFilterOptions(YamlModel):
         gt=0,
         description="Robust method: block size of the coarse background, in meters",
     )
+    robust_island_sigma: float | None = Field(
+        None,
+        gt=0,
+        description=(
+            "Robust method: a detached footprint piece whose median departs from a"
+            " quadratic fit to the largest piece by more than this many robust"
+            " deviations is not used as a source and takes the fit instead. If None,"
+            " disables the check"
+        ),
+    )
+    robust_island_max_fraction: float = Field(
+        0.05,
+        gt=0,
+        le=1,
+        description=(
+            "Robust method: largest detached piece checked, as a fraction of the"
+            " largest piece's area"
+        ),
+    )
 
     @field_validator("sigma_m")
     @classmethod
