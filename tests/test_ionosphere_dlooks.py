@@ -11,6 +11,7 @@ from disp_nisar.ionosphere.dlooks import (
     coarse_grid,
     estimate_ramp,
     filter_wrapped,
+    phasor_coherence,
     reduce_pair_d,
     upsample_unwrapped,
     wrapped_is_safe,
@@ -192,3 +193,36 @@ def test_ramp_estimate_leaves_a_small_residual_through_noise():
     ramp = estimate_ramp(z, np.ones(truth.shape, bool))
     residual = (truth - truth[0, 0]) - (ramp - ramp[0, 0])
     assert np.ptp(residual) < 2 * np.pi * 0.1
+
+
+def test_phasor_coherence_is_high_on_a_smooth_phase_and_low_on_noise():
+    rng = np.random.default_rng(1)
+    phase = _ramp(0.3, shape=(60, 60))
+    phase[20:40, 20:40] = rng.uniform(-np.pi, np.pi, (20, 20))
+    donor = np.ones(phase.shape, bool)
+    coherence = phasor_coherence(np.exp(1j * phase), donor, 1.0)
+    assert coherence[5:15, 5:15].min() > 0.95
+    assert np.median(coherence[25:35, 25:35]) < 0.4
+
+
+def test_auto_keeps_a_small_signal_wrapped_despite_a_pocket_of_noise():
+    rows, cols = np.mgrid[:80, :100]
+    truth = 2 * np.pi * 0.3 * cols / 100 + 1.0
+    ifg = np.exp(1j * truth)
+    rng = np.random.default_rng(0)
+    ifg[40:46, 50:56] = np.exp(1j * rng.uniform(-np.pi, np.pi, (6, 6)))
+    donor = np.ones(truth.shape, bool)
+    assert not wrapped_is_safe(filter_wrapped(ifg, donor, donor, 1.0), donor, 0.35)
+    _, path = auto_wrapped(ifg, donor, donor, 1.0, 0.35)
+    assert path == "wrapped"
+
+
+def test_auto_gives_up_on_a_coherent_local_wrap():
+    rows, cols = np.mgrid[:80, :100]
+    bump = 2 * np.pi * np.exp(-((rows - 40) ** 2 + (cols - 50) ** 2) / (2 * 3.0**2))
+    truth = 2 * np.pi * 0.3 * cols / 100 + bump
+    donor = np.ones(truth.shape, bool)
+    phase = filter_wrapped(np.exp(1j * truth), donor, donor, 1.0)
+    assert wrapped_is_safe(phase, donor, 0.35, np.zeros(truth.shape, bool))
+    _, path = auto_wrapped(np.exp(1j * truth), donor, donor, 1.0, 0.35)
+    assert path == "unwrap"

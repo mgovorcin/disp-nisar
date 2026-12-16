@@ -170,7 +170,43 @@ def filter_wrapped(
     return np.where(defined, phase, np.nan).astype(np.float32)
 
 
-def wrapped_is_safe(phase: np.ndarray, donor: np.ndarray, max_cycles: float) -> bool:
+def phasor_coherence(ifg: np.ndarray, donor: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Magnitude of the normalized Gaussian mean of the donor phasors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that contribute.
+    sigma_px : float
+        Gaussian standard deviation in pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Values in [0, 1]: 1 where the nearby donor phases agree, near 0 where they
+        are random; 0 where no donor is within reach.
+
+    """
+    use = donor & (np.abs(ifg) > 0)
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    weight = ndimage.gaussian_filter(use.astype(np.float64), sigma_px)
+    real = ndimage.gaussian_filter(unit.real, sigma_px)
+    imag = ndimage.gaussian_filter(unit.imag, sigma_px)
+    smooth = real + 1j * imag
+    out = np.zeros(ifg.shape, dtype=np.float64)
+    np.divide(np.abs(smooth), weight, out=out, where=weight > 1e-3)
+    return np.clip(out, 0.0, 1.0)
+
+
+def wrapped_is_safe(
+    phase: np.ndarray,
+    donor: np.ndarray,
+    max_cycles: float,
+    coherent: np.ndarray | None = None,
+) -> bool:
     """Check that a filtered wrapped phase did not wrap.
 
     Parameters
@@ -182,13 +218,15 @@ def wrapped_is_safe(phase: np.ndarray, donor: np.ndarray, max_cycles: float) -> 
     max_cycles : float
         Largest allowed departure from the circular mean, in cycles, at the 99.5th
         percentile of the donors.
+    coherent : np.ndarray, optional
+        Pixels where neighbor steps are tested; all pixels when omitted.
 
     Returns
     -------
     bool
-        False if the spread exceeds `max_cycles` or if any two neighboring pixels
-        differ by more than a quarter cycle, which a smooth field only does where it
-        wrapped.
+        False if the spread exceeds `max_cycles` or if two neighboring pixels that
+        are both in `coherent` differ by more than a quarter cycle, which a smooth
+        field only does where it wrapped.
 
     """
     use = donor & np.isfinite(phase)
@@ -198,9 +236,15 @@ def wrapped_is_safe(phase: np.ndarray, donor: np.ndarray, max_cycles: float) -> 
     deviation = np.angle(np.exp(1j * (phase[use] - center)))
     if np.percentile(np.abs(deviation), 99.5) > 2 * np.pi * max_cycles:
         return False
-    with np.errstate(invalid="ignore"):
-        steps = [np.abs(np.diff(phase, axis=axis)) for axis in (0, 1)]
-    return not any(np.nanmax(step, initial=0) > np.pi / 2 for step in steps)
+    tested = np.ones(phase.shape, dtype=bool) if coherent is None else coherent
+    for axis in (0, 1):
+        pair = np.diff(tested.astype(np.int8), axis=axis) == 0
+        pair &= np.take(tested, range(1, phase.shape[axis]), axis=axis)
+        with np.errstate(invalid="ignore"):
+            step = np.abs(np.diff(phase, axis=axis))
+        if np.nanmax(np.where(pair, step, np.nan), initial=0) > np.pi / 2:
+            return False
+    return True
 
 
 def estimate_ramp(ifg: np.ndarray, donor: np.ndarray) -> np.ndarray:
@@ -238,8 +282,11 @@ def auto_wrapped(
     inside: np.ndarray,
     sigma_px: float,
     max_cycles: float,
+    min_coherence: float = 0.3,
 ) -> tuple[np.ndarray | None, str]:
     """Filter D wrapped if that is safe, else with a ramp removed, else give up.
+
+    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`.
 
     Returns
     -------
@@ -249,11 +296,14 @@ def auto_wrapped(
 
     """
     phase = filter_wrapped(ifg, donor, inside, sigma_px)
-    if wrapped_is_safe(phase, donor, max_cycles):
+    coherent = phasor_coherence(ifg, donor, sigma_px) > min_coherence
+    if wrapped_is_safe(phase, donor, max_cycles, coherent):
         return phase, "wrapped"
     ramp = estimate_ramp(ifg, donor)
-    residual = filter_wrapped(ifg * np.exp(-1j * ramp), donor, inside, sigma_px)
-    if wrapped_is_safe(residual, donor, max_cycles):
+    flat = ifg * np.exp(-1j * ramp)
+    residual = filter_wrapped(flat, donor, inside, sigma_px)
+    coherent = phasor_coherence(flat, donor, sigma_px) > min_coherence
+    if wrapped_is_safe(residual, donor, max_cycles, coherent):
         return (residual + ramp).astype(np.float32), "wrapped_ramp"
     return None, "unwrap"
 
