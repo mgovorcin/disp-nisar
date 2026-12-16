@@ -15,6 +15,10 @@ Replaces the gap-fill + Gaussian of the first main_diff implementation with:
    `min_support` the value comes from a coarser kernel instead, and where even that has
    no support the pixel is left NaN: the screen is never extrapolated across a gap
    larger than the coarse kernel (no freqB coverage, open water).
+4. **Optional detrend.** With `detrend`, a quadratic surface fitted to the sources is
+   removed before clipping and smoothing and added back after, so both see only the
+   residual. Near a footprint edge a zeroth-order background or kernel otherwise takes
+   the interior level of a sloping screen.
 
 The combined screen (A and D already merged) is what is smoothed, so non-dispersive
 terms have cancelled before any filtering (otherwise the two bands' different smoothing
@@ -35,6 +39,7 @@ __all__ = [
     "empirical_noise",
     "noise_weights",
     "normalized_convolution",
+    "quadratic_surface",
     "smooth_screen",
 ]
 
@@ -221,6 +226,46 @@ def near_range_band(
     return foot & (dist < km)
 
 
+def _quadratic_design(rows: np.ndarray, cols: np.ndarray, shape: tuple[int, int]):
+    y = rows / max(shape[0], 1) - 0.5
+    x = cols / max(shape[1], 1) - 0.5
+    return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y])
+
+
+def quadratic_surface(
+    values: np.ndarray,
+    mask: np.ndarray,
+    max_samples: int = 200_000,
+    n_iter: int = 3,
+    seed: int = 0,
+) -> np.ndarray | None:
+    """Fit a quadratic surface to `values` on `mask`, with 3-sigma outlier rejection.
+
+    Returns the surface over the whole grid as float32, or None with fewer than six
+    samples.
+    """
+    rows, cols = np.nonzero(mask & np.isfinite(values))
+    if rows.size < 6:
+        return None
+    if rows.size > max_samples:
+        pick = np.random.default_rng(seed).choice(rows.size, max_samples, replace=False)
+        rows, cols = rows[pick], cols[pick]
+    design = _quadratic_design(rows, cols, values.shape)
+    samples = values[rows, cols].astype(np.float64)
+    keep = np.ones(samples.size, dtype=bool)
+    for _ in range(n_iter):
+        coef = np.linalg.lstsq(design[keep], samples[keep], rcond=None)[0]
+        resid = samples - design @ coef
+        center = np.median(resid[keep])
+        scale = 1.4826 * np.median(np.abs(resid[keep] - center))
+        keep = np.abs(resid - center) <= 3 * max(scale, 1e-12)
+    grid_rows, grid_cols = np.indices(values.shape)
+    surface = (
+        _quadratic_design(grid_rows.ravel(), grid_cols.ravel(), values.shape) @ coef
+    )
+    return surface.reshape(values.shape).astype(np.float32)
+
+
 def smooth_screen(
     iono: np.ndarray,
     trusted: np.ndarray,
@@ -234,6 +279,7 @@ def smooth_screen(
     noise: np.ndarray | None = None,
     exclude_noise_factor: float | None = None,
     exclude_mask: np.ndarray | None = None,
+    detrend: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Robust smoothing of one epoch's screen.
 
@@ -256,6 +302,9 @@ def smooth_screen(
     if noise is not None and exclude_noise_factor is not None:
         med = np.nanmedian(noise[ok & np.isfinite(noise)])
         ok &= ~(np.isfinite(noise) & (noise > exclude_noise_factor * med))
+    surface = quadratic_surface(iono, ok) if detrend else None
+    if surface is not None:
+        iono = iono - surface
     if clip_max_dev is not None:
         ok, _ = background_clip(iono, ok, clip_block_px, clip_max_dev)
     w = (
@@ -270,5 +319,7 @@ def smooth_screen(
         min_support,
         fallback_sigma_px,
     )
+    if surface is not None:
+        out = out + surface
     out = np.where(footprint, out, np.nan).astype(np.float32)
     return out, ok, support

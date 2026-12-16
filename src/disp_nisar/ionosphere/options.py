@@ -108,6 +108,13 @@ class IonosphereOptions(BaseModel):
         ge=10,
         description="Block size of the background median (250 px = 10 km at 40 m).",
     )
+    smooth_detrend: bool = Field(
+        False,
+        description=(
+            "Remove a quadratic surface fitted to the sources before background"
+            " clipping and smoothing, and add it back after."
+        ),
+    )
     strict_network: bool = Field(
         False,
         description=(

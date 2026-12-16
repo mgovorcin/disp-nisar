@@ -184,3 +184,64 @@ def test_near_range_band_and_exclusion():
     assert (
         np.nanmean(np.abs(out[band] - truth[band])) < 0.05
     )  # filled from the interior, bias gone
+
+
+def test_quadratic_surface_recovers_a_quadratic_despite_outliers():
+    from disp_nisar.ionosphere.smoothing import quadratic_surface
+
+    yy, xx = np.mgrid[0:200, 0:300]
+    truth = 0.5 + 0.01 * xx - 0.02 * yy + 3e-5 * xx * yy + 2e-5 * xx**2
+    values = truth.copy()
+    values[::7, ::11] += 50.0
+    surface = quadratic_surface(values, np.ones(values.shape, bool))
+    np.testing.assert_allclose(surface, truth, atol=1e-3)
+
+
+def test_quadratic_surface_needs_six_samples():
+    from disp_nisar.ionosphere.smoothing import quadratic_surface
+
+    mask = np.zeros((10, 10), bool)
+    mask[0, :5] = True
+    assert quadratic_surface(np.ones((10, 10)), mask) is None
+
+
+def test_detrend_fills_an_excluded_edge_band_along_the_slope():
+    yy, xx = np.mgrid[0:200, 0:300]
+    truth = 0.02 * xx + 1e-4 * xx**2
+    foot = np.ones(truth.shape, bool)
+    band = xx < 40
+    kwargs = {
+        "sigma_px": 10.0,
+        "min_support": 0.2,
+        "fallback_sigma_px": 40.0,
+        "exclude_mask": band,
+    }
+    flat, _, _ = smooth_screen(truth, foot, foot, None, **kwargs)
+    detrended, _, _ = smooth_screen(truth, foot, foot, None, detrend=True, **kwargs)
+    edge = xx < 10
+    assert np.nanmean(np.abs(flat[edge] - truth[edge])) > 0.3
+    assert np.nanmax(np.abs(detrended[edge] - truth[edge])) < 1e-3
+
+
+def test_detrend_keeps_edge_pixels_on_a_slope_through_the_clip():
+    yy, xx = np.mgrid[0:300, 0:300]
+    truth = 0.05 * xx
+    foot = xx < 150
+    kwargs = {
+        "sigma_px": 10.0,
+        "min_support": 0.2,
+        "fallback_sigma_px": 40.0,
+        "clip_max_dev": 0.5,
+        "clip_block_px": 50,
+    }
+    _, flat_ok, _ = smooth_screen(truth, foot, foot, None, **kwargs)
+    _, detrended_ok, _ = smooth_screen(truth, foot, foot, None, detrend=True, **kwargs)
+    edge = (xx > 140) & (xx < 148) & (yy > 20) & (yy < 280)
+    assert flat_ok[edge].mean() < 0.5
+    assert detrended_ok[edge].all()
+
+
+def test_detrend_is_off_by_default():
+    from disp_nisar.ionosphere.options import IonosphereOptions
+
+    assert IonosphereOptions().smooth_detrend is False

@@ -653,6 +653,7 @@ def _fill_and_export(
                     exclude_mask=(
                         np.load(near_band_path) if near_band_path is not None else None
                     ),
+                    detrend=options.smooth_detrend,
                 )
             else:
                 iono_filled, quality_mask = apply_similarity_mask_and_fill(
