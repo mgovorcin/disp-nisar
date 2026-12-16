@@ -19,6 +19,10 @@
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.
+- `filtering.robust_detrend` (default on) fits a quadratic surface to the robust
+  filter's sources, removes it before background clipping and smoothing, and adds it
+  back. It changes the `robust` screen only near the footprint edges and in the
+  near-range band. Set it to false for the previous result.
 
 **Fixed**
 

@@ -111,7 +111,7 @@ class IonosphereFilterOptions(YamlModel):
         description="Robust method: block size of the coarse background, in meters",
     )
     robust_detrend: bool = Field(
-        False,
+        True,
         description=(
             "Robust method: remove a quadratic surface fitted to the sources before"
             " background clipping and smoothing, and add it back after"

@@ -392,10 +392,10 @@ def test_detrend_keeps_edge_pixels_on_a_slope_through_the_clip():
     assert detrended[edge].all()
 
 
-def test_dispatch_detrend_is_off_by_default():
-    assert IonosphereFilterOptions().robust_detrend is False
+def test_dispatch_detrend_is_on_by_default():
+    assert IonosphereFilterOptions().robust_detrend is True
     rows, cols = np.mgrid[:200, :200]
     phase = 0.01 * cols + 2e-4 * cols**2
     on = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=True))
-    off = _filter(phase, _robust(sigma_m=(400.0, 400.0)))
+    off = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=False))
     assert not np.allclose(on, off, equal_nan=True)
