@@ -245,6 +245,21 @@ class IonosphereOptions(YamlModel):
             " where native unwrapping does not fail. 1 unwraps it natively"
         ),
     )
+    d_method: Literal["unwrap", "wrapped"] = Field(
+        "unwrap",
+        description=(
+            "How the coarse A*conj(B) phase is made continuous. unwrap: the"
+            " configured unwrapper. wrapped: no unwrapping; a normalized Gaussian of"
+            " the donor phasors (d_wrapped_sigma_px), read about their circular"
+            " mean. Valid while D varies by less than half a cycle over the frame"
+        ),
+    )
+    d_wrapped_sigma_px: float = Field(
+        2.0,
+        gt=0,
+        le=50,
+        description="Gaussian sigma, in coarse D pixels, for d_method='wrapped'",
+    )
     d_looks_min_fraction: float = Field(
         0.1,
         gt=0,

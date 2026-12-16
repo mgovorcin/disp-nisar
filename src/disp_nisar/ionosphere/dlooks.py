@@ -10,6 +10,11 @@ Only donor pixels contribute to a coarse block; the 1+0j interior placeholders t
 pair preparation writes never do. The unwrapped coarse D is filled by nearest neighbor
 inside the coarse footprint, upsampled bilinearly to the B grid, and the donor mask is
 reduced to the pixels where D has a value.
+
+With `d_method="wrapped"` the coarse D is not unwrapped: its donor phasors are
+smoothed by a normalized Gaussian and the phase is read about their circular mean
+(`filter_wrapped`). This holds while D varies by less than half a cycle across the
+frame, which is the usual case at the ionosphere's scale.
 """
 
 from __future__ import annotations
@@ -111,6 +116,54 @@ def reduce_pair_d(
     )
 
 
+def filter_wrapped(
+    ifg: np.ndarray,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    sigma_px: float,
+) -> np.ndarray:
+    """Smooth a wrapped phase by a normalized Gaussian of its donor phasors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram; only the phase of donor pixels is used.
+    donor : np.ndarray
+        Pixels that contribute.
+    inside : np.ndarray
+        Footprint where the result is defined.
+    sigma_px : float
+        Gaussian standard deviation in pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Phase in radians, continuous about the donors' circular mean (it can leave
+        (-pi, pi]), NaN outside `inside` and where no donor is within reach.
+
+    Raises
+    ------
+    ValueError
+        If there is no donor.
+
+    """
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    use = donor & (np.abs(ifg) > 0)
+    if not use.any():
+        raise ValueError("Wrapped D has no donor phase")
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    center = unit[use].sum()
+    center = center / abs(center) if abs(center) > 0 else 1.0
+    unit *= np.conj(center)
+    weight = ndimage.gaussian_filter(use.astype(np.float64), sigma_px)
+    real = ndimage.gaussian_filter(unit.real, sigma_px)
+    imag = ndimage.gaussian_filter(unit.imag, sigma_px)
+    smooth = real + 1j * imag
+    phase = np.angle(smooth) + np.angle(center)
+    defined = inside & (weight > 1e-3) & (np.abs(smooth) > 0)
+    return np.where(defined, phase, np.nan).astype(np.float32)
+
+
 def upsample_unwrapped(
     coarse_unw: np.ndarray,
     coarse_inside: np.ndarray,
@@ -159,7 +212,7 @@ def unwrap_d_coarse(
     options: IonosphereOptions,
     unwrap: Callable,
 ) -> Path:
-    """Unwrap D at `options.d_looks` looks and write it on the fine grid.
+    """Unwrap (or, with `d_method="wrapped"`, filter) D at `options.d_looks` looks.
 
     Parameters
     ----------
@@ -186,7 +239,7 @@ def unwrap_d_coarse(
     coarse = coarse_grid(fine, looks)
     donor = io.load_gdal(prepared["donor"]) == 1
     inside = io.load_gdal(prepared["inside"]) == 1
-    ifg, cor, sim, _, coarse_inside = reduce_pair_d(
+    ifg, cor, sim, coarse_donor, coarse_inside = reduce_pair_d(
         io.load_gdal(prepared["D_ifg"]),
         donor,
         io.load_gdal(prepared["D_cor"]),
@@ -209,6 +262,23 @@ def unwrap_d_coarse(
         )
         return path
 
+    if options.d_method == "wrapped":
+        coarse_phase = filter_wrapped(
+            ifg, coarse_donor, coarse_inside, options.d_wrapped_sigma_px
+        )
+        write(folder / "D_coarse.wrapped.tif", coarse_phase, coarse, np.nan)
+        return _write_fine(
+            coarse_phase,
+            coarse_inside,
+            coarse,
+            fine,
+            donor,
+            inside,
+            prepared,
+            folder,
+            write,
+        )
+
     coarse_unw_path, _ = unwrap(
         ifg_filename=write(folder / "D_coarse_ifg.tif", ifg, coarse, 0),
         corr_filename=write(folder / "D_coarse_cor.tif", cor, coarse, None),
@@ -227,12 +297,32 @@ def unwrap_d_coarse(
         scratchdir=folder / "scratch",
         delete_scratch=not options.keep_intermediates,
     )
-    fine_unw = upsample_unwrapped(
+    return _write_fine(
         io.load_gdal(coarse_unw_path, masked=True).astype(np.float32).filled(np.nan),
         coarse_inside,
         coarse,
         fine,
+        donor,
+        inside,
+        prepared,
+        folder,
+        write,
     )
+
+
+def _write_fine(
+    coarse_phase: np.ndarray,
+    coarse_inside: np.ndarray,
+    coarse: Grid,
+    fine: Grid,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    prepared: dict[str, Path],
+    folder: Path,
+    write: Callable,
+) -> Path:
+    """Upsample the coarse D, restrict the donors to it, and write D.unw.tif."""
+    fine_unw = upsample_unwrapped(coarse_phase, coarse_inside, coarse, fine)
     finite = np.isfinite(fine_unw)
     write(prepared["donor"], (donor & finite).astype(np.uint8), fine, None)
     return write(

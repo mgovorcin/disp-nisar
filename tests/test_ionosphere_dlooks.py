@@ -8,6 +8,7 @@ from rasterio.crs import CRS
 from disp_nisar.ionosphere._main_diff_io import Grid
 from disp_nisar.ionosphere.dlooks import (
     coarse_grid,
+    filter_wrapped,
     reduce_pair_d,
     upsample_unwrapped,
 )
@@ -106,3 +107,40 @@ def test_upsampling_stops_without_any_phase():
     unw = np.full((10, 12), np.nan, np.float32)
     with pytest.raises(ValueError, match="no finite phase"):
         upsample_unwrapped(unw, np.ones(unw.shape, bool), coarse_grid(FINE, 4), FINE)
+
+
+def test_wrapped_filter_keeps_a_smooth_phase_continuous_across_pi():
+    rows, cols = np.mgrid[:30, :40]
+    truth = np.pi + 0.02 * cols - 0.01 * rows  # straddles the +-pi cut
+    donor = np.ones(truth.shape, bool)
+    out = filter_wrapped(np.exp(1j * truth), donor, donor, 1.0)
+    interior = (slice(5, -5), slice(5, -5))
+    offset = np.median(out - truth)
+    assert abs(offset - 2 * np.pi * np.round(offset / (2 * np.pi))) < 1e-6
+    np.testing.assert_allclose((out - offset)[interior], truth[interior], atol=0.01)
+
+
+def test_wrapped_filter_reduces_noise_and_fills_gaps():
+    rng = np.random.default_rng(0)
+    truth = np.full((40, 40), 0.3)
+    noisy = truth + rng.normal(0, 0.8, truth.shape)
+    donor = np.ones(truth.shape, bool)
+    donor[15:20, 15:20] = False
+    out = filter_wrapped(np.exp(1j * noisy), donor, np.ones(truth.shape, bool), 3.0)
+    assert np.isfinite(out[15:20, 15:20]).all()
+    assert np.abs(out - truth)[8:-8, 8:-8].max() < 0.3
+
+
+def test_wrapped_filter_stays_inside_the_footprint():
+    donor = np.ones((20, 20), bool)
+    inside = donor.copy()
+    inside[:, :5] = False
+    out = filter_wrapped(np.ones((20, 20), np.complex64), donor, inside, 1.0)
+    assert np.isnan(out[:, :5]).all()
+    assert np.isfinite(out[:, 5:]).all()
+
+
+def test_wrapped_filter_stops_without_donors():
+    z = np.ones((10, 10), np.complex64)
+    with pytest.raises(ValueError, match="no donor"):
+        filter_wrapped(z, np.zeros(z.shape, bool), np.ones(z.shape, bool), 1.0)

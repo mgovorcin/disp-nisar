@@ -500,7 +500,7 @@ def _unwrap_pair(
         work = folder / f"_unwrap_{band}"
         work.mkdir(exist_ok=True)
 
-        if band == "D" and options.d_looks > 1:
+        if band == "D" and (options.d_looks > 1 or options.d_method == "wrapped"):
             unw = unwrap_d_coarse(prepared, work, cfg, options, unwrap)
         else:
             unw, _ = unwrap(

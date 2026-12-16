@@ -7,6 +7,7 @@ ionosphere. Only the unwrapper is replaced, since these phases do not wrap.
 
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -258,6 +259,25 @@ def test_native_d_gives_the_same_correction_on_a_smooth_ionosphere(stack, unwrap
     interior = (slice(25, -25), slice(25, -25))
     np.testing.assert_allclose(
         _read(native[0])[interior], expected[interior], atol=1e-3
+    )
+
+
+def test_wrapped_d_skips_the_d_unwrap_and_gives_the_same_correction(
+    stack, unwrap_calls
+):
+    unwrapped = run_main_diff_estimation(**stack, options=_options(d_looks=10))
+    expected = _read(unwrapped[0])
+    unwrap_calls.clear()
+
+    wrapped = run_main_diff_estimation(
+        **stack, options=_options(d_looks=10, d_method="wrapped", resume=False)
+    )
+
+    assert len(unwrap_calls) == len(PAIRS)
+    assert not any("D_" in Path(str(call)).name for call in unwrap_calls)
+    interior = (slice(25, -25), slice(25, -25))
+    np.testing.assert_allclose(
+        _read(wrapped[0])[interior], expected[interior], atol=2e-3
     )
 
 
