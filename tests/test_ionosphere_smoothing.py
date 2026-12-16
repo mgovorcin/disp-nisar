@@ -241,7 +241,7 @@ def test_detrend_keeps_edge_pixels_on_a_slope_through_the_clip():
     assert detrended_ok[edge].all()
 
 
-def test_detrend_is_off_by_default():
+def test_detrend_is_on_by_default():
     from disp_nisar.ionosphere.options import IonosphereOptions
 
-    assert IonosphereOptions().smooth_detrend is False
+    assert IonosphereOptions().smooth_detrend is True
