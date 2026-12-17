@@ -249,9 +249,10 @@ def test_detrend_is_on_by_default():
 
 
 def test_fill_and_export_passes_detrend_to_smooth_screen(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     import rasterio
     from rasterio.transform import from_origin
-    from types import SimpleNamespace
 
     import disp_nisar.ionosphere.smoothing as smoothing
     from disp_nisar.ionosphere.main_diff import _fill_and_export
@@ -280,7 +281,7 @@ def test_fill_and_export_passes_detrend_to_smooth_screen(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_smooth_screen(*args, **kwargs):
+    def fake_smooth_screen(*_args, **kwargs):
         seen.update(kwargs)
         raise Stop
 
