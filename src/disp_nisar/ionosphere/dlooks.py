@@ -206,6 +206,7 @@ def wrapped_is_safe(
     donor: np.ndarray,
     max_cycles: float,
     coherent: np.ndarray | None = None,
+    min_steps: int = 1,
 ) -> bool:
     """Check that a filtered wrapped phase did not wrap.
 
@@ -220,13 +221,15 @@ def wrapped_is_safe(
         percentile of the donors.
     coherent : np.ndarray, optional
         Pixels where neighbor steps are tested; all pixels when omitted.
+    min_steps : int
+        Number of steps that marks a wrap.
 
     Returns
     -------
     bool
-        False if the spread exceeds `max_cycles` or if two neighboring pixels that
-        are both in `coherent` differ by more than a quarter cycle, which a smooth
-        field only does where it wrapped.
+        False if the spread exceeds `max_cycles` or if at least `min_steps` pairs of
+        neighboring pixels, both in `coherent`, differ by more than a quarter cycle,
+        which a smooth field only does where it wrapped.
 
     """
     use = donor & np.isfinite(phase)
@@ -237,14 +240,14 @@ def wrapped_is_safe(
     if np.percentile(np.abs(deviation), 99.5) > 2 * np.pi * max_cycles:
         return False
     tested = np.ones(phase.shape, dtype=bool) if coherent is None else coherent
+    steps = 0
     for axis in (0, 1):
         pair = np.diff(tested.astype(np.int8), axis=axis) == 0
         pair &= np.take(tested, range(1, phase.shape[axis]), axis=axis)
         with np.errstate(invalid="ignore"):
             step = np.abs(np.diff(phase, axis=axis))
-        if np.nanmax(np.where(pair, step, np.nan), initial=0) > np.pi / 2:
-            return False
-    return True
+        steps += int(np.count_nonzero(pair & (step > np.pi / 2)))
+    return steps < min_steps
 
 
 def estimate_ramp(ifg: np.ndarray, donor: np.ndarray) -> np.ndarray:
@@ -283,10 +286,12 @@ def auto_wrapped(
     sigma_px: float,
     max_cycles: float,
     min_coherence: float = 0.3,
+    min_steps: int = 10,
 ) -> tuple[np.ndarray | None, str]:
     """Filter D wrapped if that is safe, else with a ramp removed, else give up.
 
-    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`.
+    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`,
+    and a wrap needs at least `min_steps` of them (see `wrapped_is_safe`).
 
     Returns
     -------
@@ -297,13 +302,13 @@ def auto_wrapped(
     """
     phase = filter_wrapped(ifg, donor, inside, sigma_px)
     coherent = phasor_coherence(ifg, donor, sigma_px) > min_coherence
-    if wrapped_is_safe(phase, donor, max_cycles, coherent):
+    if wrapped_is_safe(phase, donor, max_cycles, coherent, min_steps):
         return phase, "wrapped"
     ramp = estimate_ramp(ifg, donor)
     flat = ifg * np.exp(-1j * ramp)
     residual = filter_wrapped(flat, donor, inside, sigma_px)
     coherent = phasor_coherence(flat, donor, sigma_px) > min_coherence
-    if wrapped_is_safe(residual, donor, max_cycles, coherent):
+    if wrapped_is_safe(residual, donor, max_cycles, coherent, min_steps):
         return (residual + ramp).astype(np.float32), "wrapped_ramp"
     return None, "unwrap"
 
@@ -419,6 +424,7 @@ def unwrap_d_coarse(
             coarse_inside,
             options.d_wrapped_sigma_px,
             options.d_wrapped_max_cycles,
+            min_steps=options.d_wrapped_min_step_pixels,
         )
         if path != "wrapped":
             logger.info("%s: wrapped D not safe, using %s", folder.parent.name, path)

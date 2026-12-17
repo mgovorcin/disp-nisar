@@ -226,3 +226,23 @@ def test_auto_gives_up_on_a_coherent_local_wrap():
     assert wrapped_is_safe(phase, donor, 0.35, np.zeros(truth.shape, bool))
     _, path = auto_wrapped(np.exp(1j * truth), donor, donor, 1.0, 0.35)
     assert path == "unwrap"
+
+
+def test_wrapped_is_safe_counts_steps_against_min_steps():
+    phase = np.zeros((20, 20))
+    phase[5, 5:8] = 3.0
+    donor = np.ones(phase.shape, bool)
+    # 3 pixels, each stepping to its 4 neighbours except along the row: 8 steps
+    assert not wrapped_is_safe(phase, donor, 0.49, min_steps=1)
+    assert not wrapped_is_safe(phase, donor, 0.49, min_steps=8)
+    assert wrapped_is_safe(phase, donor, 0.49, min_steps=9)
+
+
+def test_auto_keeps_wrapped_despite_a_short_edge_strip_half_a_cycle_off():
+    rows, cols = np.mgrid[:80, :100]
+    strip = (cols >= 60) & (cols < 62) & (rows >= 40) & (rows < 45)
+    donor = (cols < 60) | strip
+    truth = 2 * np.pi * 0.1 * cols / 100 + np.where(strip, 2 * np.pi * 0.45, 0)
+    ifg = np.where(donor, np.exp(1j * truth), 0)
+    assert auto_wrapped(ifg, donor, donor, 1.0, 0.35, min_steps=1)[1] == "unwrap"
+    assert auto_wrapped(ifg, donor, donor, 1.0, 0.35)[1] == "wrapped"

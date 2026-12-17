@@ -299,6 +299,14 @@ class IonosphereOptions(YamlModel):
             " circular mean (99.5th percentile of donors), in cycles"
         ),
     )
+    d_wrapped_min_step_pixels: int = Field(
+        10,
+        ge=1,
+        description=(
+            "auto: neighbor steps over a quarter cycle, among coherent pixels, that"
+            " mark a wrap and send the pair to unwrapping"
+        ),
+    )
     d_wrapped_sigma_px: float = Field(
         2.0,
         gt=0,
