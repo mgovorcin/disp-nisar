@@ -279,6 +279,14 @@ class IonosphereOptions(YamlModel):
             " where native unwrapping does not fail. 1 unwraps it natively"
         ),
     )
+    reuse_a_unwrap: bool = Field(
+        False,
+        description=(
+            "Take A's unwrapped phase from the displacement workflow's unwrapped"
+            " interferograms, area-averaged onto the B grid, instead of unwrapping A"
+            " again. Needs the unwrapped A interferograms"
+        ),
+    )
     d_method: Literal["auto", "wrapped", "unwrap"] = Field(
         "auto",
         description=(

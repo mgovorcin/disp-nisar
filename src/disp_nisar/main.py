@@ -703,6 +703,7 @@ def _run_main_diff_workflow(
             full_outputs.stitched_ifg_paths,
             full_outputs.stitched_cor_paths,
             full_outputs.stitched_similarity_file,
+            full_outputs.unwrapped_paths,
         ),
         band_b=BandInputs(
             out_b.stitched_ifg_paths,

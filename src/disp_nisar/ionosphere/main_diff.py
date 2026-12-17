@@ -79,12 +79,16 @@ class BandInputs:
     similarity : Path
         Phase-similarity raster shared by the band. All inputs for this
         band must have identical dimensions, CRS, and affine transform.
+    unwrapped : Sequence[Path], optional
+        Unwrapped phase of the same pairs, on the interferograms' grid. Used for
+        A by options.reuse_a_unwrap.
 
     """
 
     interferograms: Sequence[Path]
     correlations: Sequence[Path]
     similarity: Path
+    unwrapped: Sequence[Path] | None = None
 
 
 def _date_pair(path: Path) -> tuple[datetime, datetime]:
@@ -214,7 +218,8 @@ def _prepare_pair(
     Parameters
     ----------
     inputs : dict[str, Path]
-        Paths for ifg_A, ifg_B, cor_A, cor_B, sim_A, and sim_B.
+        Paths for ifg_A, ifg_B, cor_A, cor_B, sim_A, and sim_B, and optionally
+        unw_A, the unwrapped A phase on A's grid.
     masks : dict[str, Path]
         Date-specific valid and inside masks for both frequencies and
         both pair endpoints, already reduced to their band IFG grids.
@@ -230,6 +235,7 @@ def _prepare_pair(
     dict[str, Path]
         Prepared complex observations A and D = A * conjugate(B), their
         correlation and similarity layers, and the D donor and footprint masks.
+        With unw_A, also A_unw_product: unw_A area-averaged over A's good pixels.
 
     Notes
     -----
@@ -254,6 +260,8 @@ def _prepare_pair(
         "donor": "uint8",
         "inside": "uint8",
     }
+    if "unw_A" in inputs:
+        specs["A_unw_product"] = "float32"
 
     folder.mkdir(parents=True, exist_ok=True)
     outputs = {name: folder / f"{name}.tif" for name in specs}
@@ -350,6 +358,21 @@ def _prepare_pair(
 
             denominator = np.maximum(support, 1e-12)
 
+            if "unw_A" in inputs:
+                unw = read_window(readers["unw_A"], sw)
+                has_unw = ga & np.isfinite(unw)
+                unw_sum = average_to_window(
+                    np.where(has_unw, unw, 0), source, sw, target, win
+                )
+                unw_frac = average_to_window(
+                    has_unw.astype(np.float32), source, sw, target, win
+                )
+                good_unw = unw_frac >= np.maximum(support, 1e-12) * (1 - 1e-6)
+                a_unw = np.where(
+                    good_unw, unw_sum / np.maximum(unw_frac, 1e-12), np.nan
+                )
+                good_a = good_a & good_unw
+
             qa = average_to_window(qa, source, sw, target, win) / denominator
             sa = average_to_window(sa, source, sw, target, win) / denominator
             qa = np.clip(qa, 0, 1)
@@ -387,6 +410,11 @@ def _prepare_pair(
             )
 
             data = {
+                **(
+                    {"A_unw_product": np.where(good_a, a_unw, np.nan)}
+                    if "unw_A" in inputs
+                    else {}
+                ),
                 "A_ifg": a_ifg,
                 "D_ifg": d_ifg,
                 "A_cor": np.where(good_a, qa, 0),
@@ -442,6 +470,8 @@ def _unwrap_pair(
     The footprint controls where unwrapping is allowed; donor quality
     controls which observations are trusted during interpolation.
     Existing unwrapped phases are reused when resume is enabled.
+    With A_unw_product in `prepared`, A is not unwrapped: that raster becomes A's
+    unwrapped phase.
 
     """
     from dolphin.unwrap import unwrap
@@ -473,6 +503,10 @@ def _unwrap_pair(
         unw_path = folder / f"{band}.unw.tif"
         if options.resume and unw_path.is_file():
             result[f"{band}_unw"] = unw_path
+            continue
+        if band == "A" and "A_unw_product" in prepared:
+            Path(result.pop("A_unw_product")).replace(unw_path)
+            result["A_unw"] = unw_path
             continue
         cfg = unwrap_options.model_copy(deep=True)
 
@@ -529,7 +563,7 @@ def _unwrap_pair(
     # Clean prepared files only after both unwrap operations succeed.
     if not options.keep_intermediates:
         for name, path in prepared.items():
-            if name != "donor":
+            if name not in ("donor", "A_unw_product"):
                 Path(path).unlink()
                 result.pop(name)
 
@@ -1219,6 +1253,7 @@ def _settings_record(
         *band_a.interferograms,
         *band_a.correlations,
         band_a.similarity,
+        *(band_a.unwrapped or [] if options.reuse_a_unwrap else []),
         *band_b.interferograms,
         *band_b.correlations,
         band_b.similarity,
@@ -1718,6 +1753,10 @@ def _run_locked(
     for b in ("A", "B"):
         if set(maps[f"ifg_{b}"]) != set(maps[f"cor_{b}"]):
             raise ValueError("A/B IFG and correlation networks must match exactly")
+    if options.reuse_a_unwrap:
+        if not band_a.unwrapped:
+            raise ValueError("ionosphere_options.reuse_a_unwrap needs unwrapped A IFGs")
+        maps["unw_A"] = _index(band_a.unwrapped)
     output_pairs = [_date_pair(Path(p)) for p in products]
     selection = select_pairs(
         maps["ifg_A"],
@@ -1729,6 +1768,8 @@ def _run_locked(
     )
     pairs = selection.pairs
     logger.info("Two-band network: %s", selection.summary)
+    if options.reuse_a_unwrap and (missing := set(pairs) - set(maps["unw_A"])):
+        raise ValueError(f"Missing unwrapped A IFGs for pairs: {sorted(missing)}")
     dates = sorted({d for pair in pairs for d in pair})
     if missing := set(dates) - set(gslc_by_date):
         raise ValueError(f"Missing raw GSLC masks for acquisitions: {missing}")
@@ -1740,6 +1781,7 @@ def _run_locked(
             *inputs_b.interferograms,
             *inputs_b.correlations,
             inputs_b.similarity,
+            *(inputs_b.unwrapped or [] if b == "A" and options.reuse_a_unwrap else []),
         ):
             _same_grid(p, grids[b])
     pg = Grid.from_file(Path(products[0]))

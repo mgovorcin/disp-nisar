@@ -757,3 +757,93 @@ def test_mask_epoch_outage_off_keeps_the_bad_area_in_the_donors(stack):
 def test_mask_epoch_outage_is_a_no_op_on_a_coherent_stack(stack):
     run_main_diff_estimation(**stack, options=_options(mask_epoch_outage=True))
     assert not list((stack["out_dir"] / "masks").glob("*_outage.tif"))
+
+
+def _with_unwrapped_a(stack, folder, edit=None):
+    """Band A inputs plus unwrapped A = the wrapped phase, optionally edited."""
+    folder.mkdir()
+    unwrapped = []
+    for k, ifg in enumerate(stack["band_a"].interferograms):
+        phase = np.angle(_read(ifg)).astype(np.float32)
+        if edit is not None:
+            phase = edit(k, phase)
+        unwrapped.append(
+            _write(
+                folder / Path(ifg).name.replace(".int", ".unw"),
+                phase,
+                TRANSFORM_A,
+                np.nan,
+            )
+        )
+    band_a = stack["band_a"]
+    return {
+        **stack,
+        "band_a": BandInputs(
+            band_a.interferograms, band_a.correlations, band_a.similarity, unwrapped
+        ),
+    }
+
+
+def test_reuse_a_unwrap_skips_the_a_unwrap_and_gives_the_same_correction(
+    stack, unwrap_calls, tmp_path
+):
+    own = run_main_diff_estimation(**stack, options=_options())
+    assert len(unwrap_calls) == 2 * len(PAIRS)
+
+    unwrap_calls.clear()
+    reused = run_main_diff_estimation(
+        **{**_with_unwrapped_a(stack, tmp_path / "unw"), "out_dir": tmp_path / "reuse"},
+        options=_options(reuse_a_unwrap=True),
+    )
+    assert len(unwrap_calls) == len(PAIRS)
+    assert all(Path(p).stem.startswith("D") for p in unwrap_calls), unwrap_calls
+    for a, b in zip(own, reused, strict=True):
+        x, y = _read(a), _read(b)
+        assert np.isfinite(y).any()
+        np.testing.assert_allclose(y, x, atol=1e-4 * np.nanmax(np.abs(x)))
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_reuse_a_unwrap_takes_the_product_phase(stack, tmp_path):
+    own = run_main_diff_estimation(**stack, options=_options())
+
+    def add_cycle_east(k, phase):
+        if k == 0:
+            phase[:, 3 * SHAPE_A[1] // 4 :] += 2 * np.pi
+        return phase
+
+    reused = run_main_diff_estimation(
+        **{
+            **_with_unwrapped_a(stack, tmp_path / "unw", add_cycle_east),
+            "out_dir": tmp_path / "reuse",
+        },
+        options=_options(reuse_a_unwrap=True),
+    )
+    diff = _read(reused[0]) - _read(own[0])
+    west, east = diff[:, : SHAPE_A[1] // 2], diff[:, 7 * SHAPE_A[1] // 8 :]
+    assert np.nanmax(np.abs(west)) < 1e-4
+    assert np.nanmin(np.abs(east)) > 1e-3
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_reuse_a_unwrap_needs_unwrapped_a(stack):
+    with pytest.raises(ValueError, match="needs unwrapped A"):
+        run_main_diff_estimation(**stack, options=_options(reuse_a_unwrap=True))
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_reuse_a_unwrap_drops_donors_without_a_product_phase(stack, tmp_path):
+    def hole(_k, phase):
+        phase[:40, :40] = np.nan
+        return phase
+
+    out_dir = tmp_path / "reuse"
+    run_main_diff_estimation(
+        **{**_with_unwrapped_a(stack, tmp_path / "unw", hole), "out_dir": out_dir},
+        options=_options(reuse_a_unwrap=True),
+    )
+    donors = [_read(p) for p in sorted(out_dir.glob("pairs/*/donor.tif"))]
+    assert len(donors) == len(PAIRS)
+    for donor in donors:
+        assert not donor[:25, :25].any()
+        assert donor[50:, 50:].all()
