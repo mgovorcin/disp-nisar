@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from disp_nisar.ionosphere.smoothing import (
     background_clip,
@@ -245,3 +246,61 @@ def test_detrend_is_on_by_default():
     from disp_nisar.ionosphere.options import IonosphereOptions
 
     assert IonosphereOptions().smooth_detrend is True
+
+
+def test_fill_and_export_passes_detrend_to_smooth_screen(tmp_path, monkeypatch):
+    import rasterio
+    from rasterio.transform import from_origin
+    from types import SimpleNamespace
+
+    import disp_nisar.ionosphere.smoothing as smoothing
+    from disp_nisar.ionosphere.main_diff import _fill_and_export
+    from disp_nisar.ionosphere.options import IonosphereOptions
+
+    profile = {
+        "driver": "GTiff",
+        "width": 20,
+        "height": 20,
+        "count": 1,
+        "crs": "EPSG:32611",
+        "transform": from_origin(500000, 4000000, 40, 40),
+    }
+    src = tmp_path / "pair_iono_B.rad.tif"
+    with rasterio.open(src, "w", dtype="float32", **profile) as ds:
+        ds.write(np.ones((20, 20), np.float32), 1)
+    mask = tmp_path / "inside.tif"
+    with rasterio.open(mask, "w", dtype="uint8", nodata=255, **profile) as ds:
+        ds.write(np.ones((20, 20), np.uint8), 1)
+    target = SimpleNamespace(
+        crs=profile["crs"], transform=profile["transform"], width=20, height=20
+    )
+
+    class Stop(Exception):
+        pass
+
+    seen = {}
+
+    def fake_smooth_screen(*args, **kwargs):
+        seen.update(kwargs)
+        raise Stop
+
+    monkeypatch.setattr(smoothing, "smooth_screen", fake_smooth_screen)
+    for detrend in (True, False):
+        options = IonosphereOptions(
+            smoothing="robust", smooth_detrend=detrend, resume=False
+        )
+        with pytest.raises(Stop):
+            _fill_and_export(
+                "pair",
+                src,
+                None,
+                tmp_path / "out.tif",
+                tmp_path,
+                [mask] * 4,
+                target,
+                {"mask_erosion_px": 0},
+                1.257e9,
+                None,
+                options,
+            )
+        assert seen["detrend"] is detrend
