@@ -23,6 +23,10 @@
   filter's sources, removes it before background clipping and smoothing, and adds it
   back. It changes the `robust` screen only near the footprint edges and in the
   near-range band. Set it to false for the previous result.
+- `ionosphere_options.mask_epoch_outage` (default on) removes from an acquisition's
+  `main_diff` donors, in both bands, the areas where the pairs that contain it
+  decorrelate while the pairs that span it do not. Set it to false for the previous
+  donors.
 
 **Fixed**
 
