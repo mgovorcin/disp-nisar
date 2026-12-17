@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +41,7 @@ from ._main_diff_io import (
     atomic_json,
     read_window,
 )
-from .dlooks import unwrap_d_coarse
+from .dlooks import coarse_grid, unwrap_d_coarse
 from .gslc_mask import apply_land_mask, prepare_gslc_mask_cache, read_land_mask
 from .inversion import build_design_matrix, invert_common_phase_block
 from .ionosphere_filter import (
@@ -50,6 +50,7 @@ from .ionosphere_filter import (
 )
 from .network import select_pairs
 from .options import IonosphereOptions
+from .outage import coarse_correlation, epoch_outage, to_grid
 from .utils import (
     WORKING_TIFF_OPTIONS,
     average_to_window,
@@ -1586,6 +1587,56 @@ def _filter_and_export(
         temporary_output.replace(output_path)
 
 
+def _mask_epoch_outages(
+    cached_masks: dict[tuple[datetime, str], dict[str, Path]],
+    maps: dict[str, dict[tuple[datetime, datetime], Path]],
+    grids: dict[str, Grid],
+    options: IonosphereOptions,
+) -> dict[tuple[datetime, str], dict[str, Path]]:
+    """Zero each acquisition's outage areas in its valid masks of both bands.
+
+    The outage is found on a grid `options.d_looks` times coarser than B from both
+    bands' correlations, and the union of the two bands is applied to each.
+    Footprints are left unchanged.
+    """
+    coarse = coarse_grid(grids["B"], options.d_looks)
+    _, meters_per_unit = coarse.crs.linear_units_factor
+    sigma_px = options.epoch_outage_sigma_m / (
+        abs(coarse.transform.a) * meters_per_unit
+    )
+    found: dict[datetime, np.ndarray] = {}
+    for band in ("A", "B"):
+        items = list(maps[f"cor_{band}"].items())
+        with ThreadPoolExecutor(max_workers=max(1, options.n_workers)) as pool:
+            smoothed = pool.map(
+                lambda item: coarse_correlation(item[1], coarse, sigma_px), items
+            )
+            correlations = dict(zip((pair for pair, _ in items), smoothed))
+        outages = epoch_outage(
+            correlations,
+            options.epoch_outage_min_correlation,
+            options.epoch_outage_ratio,
+        )
+        for date, mask in outages.items():
+            found[date] = found.get(date, np.zeros_like(mask)) | mask
+    for date, mask in sorted(found.items()):
+        logger.info(
+            "%s: epoch outage over %.2f%% of the frame",
+            date.strftime("%Y%m%d"),
+            100 * mask.mean(),
+        )
+    out = dict(cached_masks)
+    for (date, band), paths in cached_masks.items():
+        if date not in found:
+            continue
+        keep = ~to_grid(found[date], coarse, grids[band])
+        valid = apply_land_mask(
+            {"valid": paths["valid"]}, keep, options.resume, suffix="outage"
+        )
+        out[date, band] = {**paths, **valid}
+    return out
+
+
 def _run_locked(
     band_a: BandInputs,
     band_b: BandInputs,
@@ -1752,6 +1803,8 @@ def _run_locked(
             for key, paths in cached_masks.items()
         }
         del land
+    if cached_masks and options.mask_epoch_outage:
+        cached_masks = _mask_epoch_outages(cached_masks, maps, grids, options)
     tasks = []
     for pair in [] if inversion_ready else pairs:
         inputs = {n: m[pair] for n, m in maps.items()}

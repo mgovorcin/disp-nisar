@@ -233,6 +233,33 @@ class IonosphereOptions(YamlModel):
             " so neither band is unwrapped across water. Needs a land mask"
         ),
     )
+    mask_epoch_outage: bool = Field(
+        False,
+        description=(
+            "Remove from an acquisition's donors, in both bands, the areas where the"
+            " pairs that contain it decorrelate while the pairs that span it do not"
+        ),
+    )
+    epoch_outage_sigma_m: float = Field(
+        2000.0,
+        gt=0,
+        description="Smoothing of pair correlations for the outage test, in meters",
+    )
+    epoch_outage_min_correlation: float = Field(
+        0.6,
+        gt=0,
+        le=1,
+        description="Smallest median correlation of the spanning pairs to look at",
+    )
+    epoch_outage_ratio: float = Field(
+        0.5,
+        gt=0,
+        lt=1,
+        description=(
+            "An area is out when the acquisition's pairs fall below this fraction of"
+            " the spanning pairs' median correlation"
+        ),
+    )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)
     nlooks: float = Field(
         5.0,

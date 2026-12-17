@@ -687,3 +687,54 @@ def test_land_mask_is_ignored_without_mask_water(stack, tmp_path):
         **stack, options=_options(), land_mask_file=_water_strip(tmp_path)
     )
     assert not list((stack["out_dir"] / "masks").glob("*_land.tif"))
+
+
+def _outage_on_middle_date(stack, columns_m=(1600.0, 3200.0)):
+    """Correlation 0.1 over an x range in both bands for the pairs with DATES[1]."""
+    for band, shape, transform in (
+        ("A", SHAPE_A, TRANSFORM_A),
+        ("B", SHAPE_B, TRANSFORM_B),
+    ):
+        x, _ = _xy(shape, transform)
+        cor = np.where((x > columns_m[0]) & (x < columns_m[1]), 0.1, 0.9).astype("f4")
+        for i, j in ((0, 1), (1, 2)):
+            _write(
+                stack["out_dir"].parent / band / f"{DATES[i]}_{DATES[j]}.cor.tif",
+                cor,
+                transform,
+            )
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_drops_one_dates_bad_area_from_its_donors(stack):
+    _outage_on_middle_date(stack)
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            mask_epoch_outage=True,
+            epoch_outage_sigma_m=40.0,
+            correlation_threshold=0.05,
+            keep_intermediates=True,
+        ),
+    )
+
+    out_dir = stack["out_dir"]
+    with_date = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "donor.tif")
+    spanning = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[2]}" / "donor.tif")
+    inside = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "inside.tif")
+    # B columns 45-75 lie in x 1800-3000 m
+    assert not with_date[:, 45:75].any()
+    assert with_date[:, 5:35].all()
+    assert spanning[:, 45:75].all()
+    assert inside[:, 45:75].all()
+    outage = sorted(p.name for p in (out_dir / "masks").glob("*_outage.tif"))
+    assert outage == [
+        f"{DATES[1]}_A_valid_outage.tif",
+        f"{DATES[1]}_B_valid_outage.tif",
+    ]
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_is_a_no_op_on_a_coherent_stack(stack):
+    run_main_diff_estimation(**stack, options=_options(mask_epoch_outage=True))
+    assert not list((stack["out_dir"] / "masks").glob("*_outage.tif"))

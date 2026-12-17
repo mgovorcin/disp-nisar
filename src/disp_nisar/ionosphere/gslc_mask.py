@@ -194,26 +194,31 @@ def read_land_mask(land_file: Path, grid: Grid) -> np.ndarray:
 
 
 def apply_land_mask(
-    masks: dict[str, Path], land: np.ndarray, resume: bool = True
+    masks: dict[str, Path],
+    land: np.ndarray,
+    resume: bool = True,
+    suffix: str = "land",
 ) -> dict[str, Path]:
-    """Write copies of cached masks with water set to 0.
+    """Write copies of cached masks set to 0 where `land` is False.
 
     Parameters
     ----------
     masks : dict[str, Path]
         Cached masks of one date and band, by kind.
     land : np.ndarray
-        Boolean land mask on the masks' grid.
+        Boolean mask on the masks' grid; False pixels are zeroed.
     resume : bool
         Reuse existing copies.
+    suffix : str
+        Name suffix of the copies.
 
     Returns
     -------
     dict[str, Path]
-        The masked copies, ``<name>_land.tif`` next to each input, by kind.
+        The masked copies, ``<name>_<suffix>.tif`` next to each input, by kind.
 
     """
-    outputs = {k: p.with_name(f"{p.stem}_land.tif") for k, p in masks.items()}
+    outputs = {k: p.with_name(f"{p.stem}_{suffix}.tif") for k, p in masks.items()}
     for kind, path in masks.items():
         output = outputs[kind]
         if resume and output.is_file():

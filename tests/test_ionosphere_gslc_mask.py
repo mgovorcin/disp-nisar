@@ -176,3 +176,18 @@ def test_apply_land_mask_zeroes_water_and_reuses_copies(tmp_path, codes):
     before = out["valid"].stat().st_mtime_ns
     apply_land_mask(masks, ~land)
     assert out["valid"].stat().st_mtime_ns == before
+
+
+def test_apply_land_mask_takes_a_suffix_and_only_the_kinds_given(tmp_path, codes):
+    source = tmp_path / "NISAR_L2_GSLC_20260101.h5"
+    _write_gslc(source, codes)
+    masks = prepare_gslc_mask_cache(source, "A", TARGET, tmp_path / "masks")
+    keep = np.ones((20, 30), bool)
+    keep[5:10, 5:10] = False
+
+    out = apply_land_mask({"valid": masks["valid"]}, keep, suffix="outage")
+
+    assert set(out) == {"valid"}
+    assert out["valid"].name == "20260101_A_valid_outage.tif"
+    with rasterio.open(out["valid"]) as ds:
+        assert not ds.read(1)[5:10, 5:10].any()
