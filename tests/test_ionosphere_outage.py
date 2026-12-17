@@ -8,7 +8,12 @@ from affine import Affine
 from rasterio.crs import CRS
 
 from disp_nisar.ionosphere._main_diff_io import Grid
-from disp_nisar.ionosphere.outage import coarse_correlation, epoch_outage, to_grid
+from disp_nisar.ionosphere.outage import (
+    coarse_correlation,
+    epoch_outage,
+    read_correlation,
+    to_grid,
+)
 
 D = [datetime(2026, 1, 1 + 6 * k) for k in range(4)]
 CRS_ = CRS.from_epsg(32611)
@@ -69,7 +74,7 @@ def test_coarse_correlation_averages_blocks_and_treats_nan_as_zero(tmp_path):
     path = _write(tmp_path / "c.tif", cor, Affine(10, 0, 0, 0, -10, 200))
     grid = Grid(2, 2, CRS_, Affine(100, 0, 0, 0, -100, 200))
 
-    out = coarse_correlation(path, grid, 1e-6)
+    out = coarse_correlation(*read_correlation(path), grid, 1e-6)
 
     np.testing.assert_allclose(out, [[0.0, 0.8], [0.8, 0.8]], atol=1e-6)
 

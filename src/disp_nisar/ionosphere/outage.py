@@ -18,6 +18,8 @@ from pathlib import Path
 
 import numpy as np
 import rasterio
+from affine import Affine
+from rasterio.crs import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import reproject
 from scipy import ndimage
@@ -27,13 +29,40 @@ from ._main_diff_io import Grid
 logger = logging.getLogger(__name__)
 
 
-def coarse_correlation(path: Path, grid: Grid, sigma_px: float) -> np.ndarray:
-    """Average a correlation raster onto `grid` and smooth it.
+def read_correlation(path: Path) -> tuple[np.ndarray, Affine, CRS]:
+    """Read a correlation raster with non-finite values set to 0.
 
     Parameters
     ----------
     path : Path
-        Correlation raster on any grid; non-finite values count as 0.
+        Correlation raster.
+
+    Returns
+    -------
+    tuple[np.ndarray, Affine, CRS]
+        Correlation, transform and CRS.
+
+    """
+    with rasterio.open(path) as src:
+        data = np.nan_to_num(src.read(1).astype(np.float32), nan=0.0)
+        return data, src.transform, src.crs
+
+
+def coarse_correlation(
+    data: np.ndarray, transform: Affine, crs: CRS, grid: Grid, sigma_px: float
+) -> np.ndarray:
+    """Average a correlation array onto `grid` and smooth it.
+
+    Not thread-safe: `rasterio.warp.reproject` on arrays is called here.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Correlation on its own grid, from `read_correlation`.
+    transform : Affine
+        Transform of `data`.
+    crs : CRS
+        CRS of `data`.
     grid : Grid
         Coarse target grid.
     sigma_px : float
@@ -46,18 +75,16 @@ def coarse_correlation(path: Path, grid: Grid, sigma_px: float) -> np.ndarray:
 
     """
     out = np.zeros((grid.height, grid.width), np.float32)
-    with rasterio.open(path) as src:
-        data = np.nan_to_num(src.read(1).astype(np.float32), nan=0.0)
-        reproject(
-            data,
-            out,
-            src_transform=src.transform,
-            src_crs=src.crs,
-            dst_transform=grid.transform,
-            dst_crs=grid.crs,
-            resampling=Resampling.average,
-            init_dest_nodata=False,
-        )
+    reproject(
+        data,
+        out,
+        src_transform=transform,
+        src_crs=crs,
+        dst_transform=grid.transform,
+        dst_crs=grid.crs,
+        resampling=Resampling.average,
+        init_dest_nodata=False,
+    )
     return ndimage.gaussian_filter(out, sigma_px)
 
 

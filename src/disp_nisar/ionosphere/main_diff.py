@@ -50,7 +50,7 @@ from .ionosphere_filter import (
 )
 from .network import select_pairs
 from .options import IonosphereOptions
-from .outage import coarse_correlation, epoch_outage, to_grid
+from .outage import coarse_correlation, epoch_outage, read_correlation, to_grid
 from .utils import (
     WORKING_TIFF_OPTIONS,
     average_to_window,
@@ -1608,10 +1608,11 @@ def _mask_epoch_outages(
     for band in ("A", "B"):
         items = list(maps[f"cor_{band}"].items())
         with ThreadPoolExecutor(max_workers=max(1, options.n_workers)) as pool:
-            smoothed = pool.map(
-                lambda item: coarse_correlation(item[1], coarse, sigma_px), items
-            )
-            correlations = dict(zip((pair for pair, _ in items), smoothed))
+            rasters = pool.map(read_correlation, (path for _, path in items))
+            correlations = {
+                pair: coarse_correlation(*raster, coarse, sigma_px)
+                for (pair, _), raster in zip(items, rasters, strict=True)
+            }
         outages = epoch_outage(
             correlations,
             options.epoch_outage_min_correlation,
