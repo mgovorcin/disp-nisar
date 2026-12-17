@@ -12,6 +12,10 @@
 - `main_diff` unwraps A*conj(B) on a grid `ionosphere_options.d_looks` times coarser
   than the B grid (default 10), which stops most gross cycle errors. Set it to 1 for
   native unwrapping.
+- `ionosphere_options.d_method` (default `auto`) filters the coarse A*conj(B) wrapped
+  and checks the result; if the check fails it removes a planar ramp and checks
+  again, and if that fails it unwraps. Each pair records the path it took in
+  `D_path.txt`. Set it to `unwrap` for the previous result.
 - `main_diff` runs in forward mode on the common real-date pairs of A and B, with B
   phase-linked only on the real acquisitions.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and
