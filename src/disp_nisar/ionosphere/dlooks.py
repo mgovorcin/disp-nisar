@@ -287,11 +287,13 @@ def auto_wrapped(
     max_cycles: float,
     min_coherence: float = 0.3,
     min_steps: int = 10,
+    min_density: float = 0.5,
 ) -> tuple[np.ndarray | None, str]:
     """Filter D wrapped if that is safe, else with a ramp removed, else give up.
 
-    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`,
-    and a wrap needs at least `min_steps` of them (see `wrapped_is_safe`).
+    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`
+    and the Gaussian-weighted share of donors around the pixel is at least
+    `min_density`; a wrap needs at least `min_steps` of them (see `wrapped_is_safe`).
 
     Returns
     -------
@@ -301,13 +303,19 @@ def auto_wrapped(
 
     """
     phase = filter_wrapped(ifg, donor, inside, sigma_px)
-    coherent = phasor_coherence(ifg, donor, sigma_px) > min_coherence
+    supported = (
+        ndimage.gaussian_filter(
+            (donor & (np.abs(ifg) > 0)).astype(np.float64), sigma_px
+        )
+        >= min_density
+    )
+    coherent = (phasor_coherence(ifg, donor, sigma_px) > min_coherence) & supported
     if wrapped_is_safe(phase, donor, max_cycles, coherent, min_steps):
         return phase, "wrapped"
     ramp = estimate_ramp(ifg, donor)
     flat = ifg * np.exp(-1j * ramp)
     residual = filter_wrapped(flat, donor, inside, sigma_px)
-    coherent = phasor_coherence(flat, donor, sigma_px) > min_coherence
+    coherent = (phasor_coherence(flat, donor, sigma_px) > min_coherence) & supported
     if wrapped_is_safe(residual, donor, max_cycles, coherent, min_steps):
         return (residual + ramp).astype(np.float32), "wrapped_ramp"
     return None, "unwrap"

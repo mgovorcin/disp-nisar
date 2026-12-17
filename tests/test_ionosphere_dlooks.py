@@ -246,3 +246,18 @@ def test_auto_keeps_wrapped_despite_a_short_edge_strip_half_a_cycle_off():
     ifg = np.where(donor, np.exp(1j * truth), 0)
     assert auto_wrapped(ifg, donor, donor, 1.0, 0.35, min_steps=1)[1] == "unwrap"
     assert auto_wrapped(ifg, donor, donor, 1.0, 0.35)[1] == "wrapped"
+
+
+def test_auto_ignores_steps_in_a_corridor_fed_by_a_few_scattered_donors():
+    rows, cols = np.mgrid[:120, :100]
+    rng = np.random.default_rng(3)
+    corridor = (rows >= 90) & (cols > 40) & (cols < 60)
+    scattered = corridor & (rng.random(rows.shape) < 0.05)
+    truth = np.where(
+        scattered, rng.uniform(-np.pi, np.pi, rows.shape), 2 * np.pi * 0.1 * cols / 100
+    )
+    donor = (rows < 80) | scattered
+    inside = np.ones(rows.shape, bool)
+    ifg = np.where(donor, np.exp(1j * truth), 0)
+    assert auto_wrapped(ifg, donor, inside, 1.0, 0.35, min_density=0.0)[1] == "unwrap"
+    assert auto_wrapped(ifg, donor, inside, 1.0, 0.35)[1] == "wrapped"
