@@ -234,7 +234,7 @@ class IonosphereOptions(YamlModel):
         ),
     )
     mask_epoch_outage: bool = Field(
-        False,
+        True,
         description=(
             "Remove from an acquisition's donors, in both bands, the areas where the"
             " pairs that contain it decorrelate while the pairs that span it do not"

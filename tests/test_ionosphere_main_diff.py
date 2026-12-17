@@ -735,6 +735,25 @@ def test_mask_epoch_outage_drops_one_dates_bad_area_from_its_donors(stack):
 
 
 @pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_off_keeps_the_bad_area_in_the_donors(stack):
+    _outage_on_middle_date(stack)
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            mask_epoch_outage=False,
+            epoch_outage_sigma_m=40.0,
+            correlation_threshold=0.05,
+            keep_intermediates=True,
+        ),
+    )
+
+    out_dir = stack["out_dir"]
+    with_date = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "donor.tif")
+    assert with_date[:, 45:75].all()
+    assert not list((out_dir / "masks").glob("*_outage.tif"))
+
+
+@pytest.mark.usefixtures("unwrap_calls")
 def test_mask_epoch_outage_is_a_no_op_on_a_coherent_stack(stack):
     run_main_diff_estimation(**stack, options=_options(mask_epoch_outage=True))
     assert not list((stack["out_dir"] / "masks").glob("*_outage.tif"))

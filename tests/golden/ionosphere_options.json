@@ -34,7 +34,7 @@
     "truncate": 4.0
   },
   "keep_intermediates": false,
-  "mask_epoch_outage": false,
+  "mask_epoch_outage": true,
   "mask_erosion_px": 3,
   "mask_reduction": "all_valid",
   "mask_water": false,
