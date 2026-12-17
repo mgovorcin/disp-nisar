@@ -7,10 +7,13 @@ from rasterio.crs import CRS
 
 from disp_nisar.ionosphere._main_diff_io import Grid
 from disp_nisar.ionosphere.dlooks import (
+    auto_wrapped,
     coarse_grid,
+    estimate_ramp,
     filter_wrapped,
     reduce_pair_d,
     upsample_unwrapped,
+    wrapped_is_safe,
 )
 
 FINE = Grid(40, 48, CRS.from_epsg(32610), Affine(40, 0, 500000, 0, -40, 4000000))
@@ -144,3 +147,48 @@ def test_wrapped_filter_stops_without_donors():
     z = np.ones((10, 10), np.complex64)
     with pytest.raises(ValueError, match="no donor"):
         filter_wrapped(z, np.zeros(z.shape, bool), np.ones(z.shape, bool), 1.0)
+
+
+def _ramp(cycles, shape=(40, 50)):
+    rows, cols = np.mgrid[: shape[0], : shape[1]]
+    return 2 * np.pi * cycles * (0.6 * cols / shape[1] + 0.4 * rows / shape[0])
+
+
+def test_auto_keeps_a_small_signal_wrapped():
+    truth = _ramp(0.3) + 1.0
+    donor = np.ones(truth.shape, bool)
+    phase, path = auto_wrapped(np.exp(1j * truth), donor, donor, 1.0, 0.35)
+    assert path == "wrapped"
+    interior = (slice(5, -5), slice(5, -5))
+    offset = np.median(phase - truth)
+    np.testing.assert_allclose((phase - offset)[interior], truth[interior], atol=0.02)
+
+
+def test_auto_removes_a_ramp_larger_than_half_a_cycle():
+    truth = _ramp(1.5)
+    donor = np.ones(truth.shape, bool)
+    plain = filter_wrapped(np.exp(1j * truth), donor, donor, 1.0)
+    assert not wrapped_is_safe(plain, donor, 0.35)
+    phase, path = auto_wrapped(np.exp(1j * truth), donor, donor, 1.0, 0.35)
+    assert path == "wrapped_ramp"
+    interior = (slice(5, -5), slice(5, -5))
+    offset = np.median(phase - truth)
+    np.testing.assert_allclose((phase - offset)[interior], truth[interior], atol=0.02)
+
+
+def test_auto_gives_up_on_a_large_curved_signal():
+    rows, cols = np.mgrid[:40, :50]
+    truth = 2 * np.pi * 1.5 * (((cols - 25) / 25.0) ** 2 + ((rows - 20) / 20.0) ** 2)
+    donor = np.ones(truth.shape, bool)
+    phase, path = auto_wrapped(np.exp(1j * truth), donor, donor, 1.0, 0.35)
+    assert path == "unwrap"
+    assert phase is None
+
+
+def test_ramp_estimate_leaves_a_small_residual_through_noise():
+    rng = np.random.default_rng(1)
+    truth = _ramp(2.0)
+    z = np.exp(1j * (truth + rng.normal(0, 0.5, truth.shape)))
+    ramp = estimate_ramp(z, np.ones(truth.shape, bool))
+    residual = (truth - truth[0, 0]) - (ramp - ramp[0, 0])
+    assert np.ptp(residual) < 2 * np.pi * 0.1

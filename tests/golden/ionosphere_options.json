@@ -3,7 +3,8 @@
   "correlation_threshold": 0.2,
   "d_looks": 10,
   "d_looks_min_fraction": 0.1,
-  "d_method": "unwrap",
+  "d_method": "auto",
+  "d_wrapped_max_cycles": 0.35,
   "d_wrapped_sigma_px": 2.0,
   "filtering": {
     "donor_erosion_px": null,

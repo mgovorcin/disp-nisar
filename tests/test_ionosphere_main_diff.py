@@ -160,6 +160,7 @@ def stack(tmp_path):
 
 
 def _options(**kwargs):
+    kwargs.setdefault("d_method", "unwrap")
     kwargs.setdefault(
         "filtering",
         IonosphereFilterOptions(sigma_m=(120.0, 120.0), donor_erosion_px=(0, 0)),
@@ -279,6 +280,18 @@ def test_wrapped_d_skips_the_d_unwrap_and_gives_the_same_correction(
     np.testing.assert_allclose(
         _read(wrapped[0])[interior], expected[interior], atol=2e-3
     )
+
+
+def test_auto_d_takes_the_wrapped_path_on_a_smooth_ionosphere(stack, unwrap_calls):
+    out = run_main_diff_estimation(
+        **stack, options=_options(d_looks=10, d_method="auto")
+    )
+
+    assert len(unwrap_calls) == len(PAIRS)
+    paths = sorted(Path(stack["out_dir"]).glob("pairs/*/D_path.txt"))
+    assert len(paths) == len(PAIRS)
+    assert {p.read_text().strip() for p in paths} == {"wrapped"}
+    assert np.isfinite(_read(out[0])).any()
 
 
 def test_changing_d_looks_stops_a_resume(stack, unwrap_calls):

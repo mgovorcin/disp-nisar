@@ -500,7 +500,7 @@ def _unwrap_pair(
         work = folder / f"_unwrap_{band}"
         work.mkdir(exist_ok=True)
 
-        if band == "D" and (options.d_looks > 1 or options.d_method == "wrapped"):
+        if band == "D" and (options.d_looks > 1 or options.d_method != "unwrap"):
             unw = unwrap_d_coarse(prepared, work, cfg, options, unwrap)
         else:
             unw, _ = unwrap(
@@ -519,6 +519,8 @@ def _unwrap_pair(
 
         Path(unw).replace(unw_path)
         result[f"{band}_unw"] = unw_path
+        if band == "D" and (folder / "D_path.txt").is_file():
+            result["D_path"] = folder / "D_path.txt"
         if not options.keep_intermediates:
             shutil.rmtree(work)
 

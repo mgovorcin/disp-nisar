@@ -14,11 +14,15 @@ reduced to the pixels where D has a value.
 With `d_method="wrapped"` the coarse D is not unwrapped: its donor phasors are
 smoothed by a normalized Gaussian and the phase is read about their circular mean
 (`filter_wrapped`). This holds while D varies by less than half a cycle across the
-frame, which is the usual case at the ionosphere's scale.
+frame, which is the usual case at the ionosphere's scale. `d_method="auto"` checks
+that (`wrapped_is_safe`); a pair that fails is retried with a planar ramp estimated
+from the wrapped phase removed (`estimate_ramp`), and is unwrapped only if that also
+fails. The path taken is written to `D_path.txt` and published with the pair.
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Callable
 
@@ -34,6 +38,8 @@ from scipy import ndimage
 from ._main_diff_io import Grid
 from .options import IonosphereOptions
 from .utils import WORKING_TIFF_OPTIONS
+
+logger = logging.getLogger(__name__)
 
 
 def _block_sum(values: np.ndarray, looks: int) -> np.ndarray:
@@ -164,6 +170,94 @@ def filter_wrapped(
     return np.where(defined, phase, np.nan).astype(np.float32)
 
 
+def wrapped_is_safe(phase: np.ndarray, donor: np.ndarray, max_cycles: float) -> bool:
+    """Check that a filtered wrapped phase did not wrap.
+
+    Parameters
+    ----------
+    phase : np.ndarray
+        Output of `filter_wrapped`.
+    donor : np.ndarray
+        Pixels whose spread is tested.
+    max_cycles : float
+        Largest allowed departure from the circular mean, in cycles, at the 99.5th
+        percentile of the donors.
+
+    Returns
+    -------
+    bool
+        False if the spread exceeds `max_cycles` or if any two neighboring pixels
+        differ by more than a quarter cycle, which a smooth field only does where it
+        wrapped.
+
+    """
+    use = donor & np.isfinite(phase)
+    if not use.any():
+        return False
+    center = np.angle(np.exp(1j * phase[use]).mean())
+    deviation = np.angle(np.exp(1j * (phase[use] - center)))
+    if np.percentile(np.abs(deviation), 99.5) > 2 * np.pi * max_cycles:
+        return False
+    with np.errstate(invalid="ignore"):
+        steps = [np.abs(np.diff(phase, axis=axis)) for axis in (0, 1)]
+    return not any(np.nanmax(step, initial=0) > np.pi / 2 for step in steps)
+
+
+def estimate_ramp(ifg: np.ndarray, donor: np.ndarray) -> np.ndarray:
+    """Planar phase ramp from the mean phase step between neighboring donors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that contribute.
+
+    Returns
+    -------
+    np.ndarray
+        Ramp in radians on the grid of `ifg`, zero at the first pixel.
+
+    """
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    use = donor & (np.abs(ifg) > 0)
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    step_x = np.angle(
+        (unit[:, 1:] * np.conj(unit[:, :-1]))[use[:, 1:] & use[:, :-1]].sum()
+    )
+    step_y = np.angle(
+        (unit[1:, :] * np.conj(unit[:-1, :]))[use[1:, :] & use[:-1, :]].sum()
+    )
+    rows, cols = np.mgrid[: ifg.shape[0], : ifg.shape[1]]
+    return step_y * rows + step_x * cols
+
+
+def auto_wrapped(
+    ifg: np.ndarray,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    sigma_px: float,
+    max_cycles: float,
+) -> tuple[np.ndarray | None, str]:
+    """Filter D wrapped if that is safe, else with a ramp removed, else give up.
+
+    Returns
+    -------
+    tuple[np.ndarray | None, str]
+        The continuous phase (None when neither is safe) and the path taken:
+        "wrapped", "wrapped_ramp", or "unwrap".
+
+    """
+    phase = filter_wrapped(ifg, donor, inside, sigma_px)
+    if wrapped_is_safe(phase, donor, max_cycles):
+        return phase, "wrapped"
+    ramp = estimate_ramp(ifg, donor)
+    residual = filter_wrapped(ifg * np.exp(-1j * ramp), donor, inside, sigma_px)
+    if wrapped_is_safe(residual, donor, max_cycles):
+        return (residual + ramp).astype(np.float32), "wrapped_ramp"
+    return None, "unwrap"
+
+
 def upsample_unwrapped(
     coarse_unw: np.ndarray,
     coarse_inside: np.ndarray,
@@ -212,7 +306,7 @@ def unwrap_d_coarse(
     options: IonosphereOptions,
     unwrap: Callable,
 ) -> Path:
-    """Unwrap (or, with `d_method="wrapped"`, filter) D at `options.d_looks` looks.
+    """Make D continuous at `options.d_looks` looks (see `options.d_method`).
 
     Parameters
     ----------
@@ -262,10 +356,26 @@ def unwrap_d_coarse(
         )
         return path
 
+    coarse_phase = None
     if options.d_method == "wrapped":
         coarse_phase = filter_wrapped(
             ifg, coarse_donor, coarse_inside, options.d_wrapped_sigma_px
         )
+        path = "wrapped"
+    elif options.d_method == "auto":
+        coarse_phase, path = auto_wrapped(
+            ifg,
+            coarse_donor,
+            coarse_inside,
+            options.d_wrapped_sigma_px,
+            options.d_wrapped_max_cycles,
+        )
+        if path != "wrapped":
+            logger.info("%s: wrapped D not safe, using %s", folder.parent.name, path)
+    else:
+        path = "unwrap"
+    (folder.parent / "D_path.txt").write_text(path + "\n")
+    if coarse_phase is not None:
         write(folder / "D_coarse.wrapped.tif", coarse_phase, coarse, np.nan)
         return _write_fine(
             coarse_phase,

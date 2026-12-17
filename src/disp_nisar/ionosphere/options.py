@@ -252,13 +252,24 @@ class IonosphereOptions(YamlModel):
             " where native unwrapping does not fail. 1 unwraps it natively"
         ),
     )
-    d_method: Literal["unwrap", "wrapped"] = Field(
-        "unwrap",
+    d_method: Literal["auto", "wrapped", "unwrap"] = Field(
+        "auto",
         description=(
-            "How the coarse A*conj(B) phase is made continuous. unwrap: the"
-            " configured unwrapper. wrapped: no unwrapping; a normalized Gaussian of"
-            " the donor phasors (d_wrapped_sigma_px), read about their circular"
-            " mean. Valid while D varies by less than half a cycle over the frame"
+            "How the coarse A*conj(B) phase is made continuous. wrapped: no"
+            " unwrapping; a normalized Gaussian of the donor phasors"
+            " (d_wrapped_sigma_px), read about their circular mean. auto: wrapped"
+            " when its result stays within d_wrapped_max_cycles of that mean and"
+            " has no wrap; else wrapped with a planar ramp removed; else unwrap."
+            " unwrap: the configured unwrapper"
+        ),
+    )
+    d_wrapped_max_cycles: float = Field(
+        0.35,
+        gt=0,
+        lt=0.5,
+        description=(
+            "For d_method='auto': largest departure of the filtered D from its"
+            " circular mean (99.5th percentile of donors), in cycles"
         ),
     )
     d_wrapped_sigma_px: float = Field(
