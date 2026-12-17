@@ -12,6 +12,9 @@
 4. Normalized convolution with a support floor. Where the fine kernel's support is too
    low the value comes from a coarser kernel; where that has none the pixel stays NaN,
    so the screen is never extrapolated across a gap wider than the coarse kernel.
+5. Optional detrend. A quadratic surface fitted to the sources is removed before
+   clipping and smoothing and added back after, so near a footprint edge neither the
+   background nor the kernel takes the interior level of a sloping screen.
 
 The combined screen is what is smoothed, so non-dispersive terms have already cancelled.
 """
@@ -245,6 +248,7 @@ def smooth_screen(
     noise: np.ndarray | None = None,
     exclude_noise_factor: float | None = None,
     exclude_mask: np.ndarray | None = None,
+    detrend: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Smooth one epoch's screen from the pixels that survive every exclusion.
 
@@ -263,6 +267,9 @@ def smooth_screen(
         if known.any():
             limit = exclude_noise_factor * np.median(noise[known])
             sources &= ~(np.isfinite(noise) & (noise > limit))
+    surface = quadratic_surface(phase, sources) if detrend else None
+    if surface is not None:
+        phase = phase - surface
     if clip_max_dev is not None:
         sources = background_clip(phase, sources, clip_block_px, clip_max_dev)
     used = np.ones(phase.shape, np.float32) if weights is None else weights
@@ -273,6 +280,8 @@ def smooth_screen(
         min_support,
         fallback_sigma_px,
     )
+    if surface is not None:
+        out = out + surface
     return np.where(footprint, out, np.nan).astype(np.float32), sources
 
 
@@ -280,6 +289,40 @@ def _quadratic_design(rows: np.ndarray, cols: np.ndarray, shape: tuple[int, int]
     y = rows / max(shape[0], 1) - 0.5
     x = cols / max(shape[1], 1) - 0.5
     return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y])
+
+
+def quadratic_surface(
+    values: np.ndarray,
+    mask: np.ndarray,
+    max_samples: int = 200_000,
+    n_iter: int = 3,
+    seed: int = 0,
+) -> np.ndarray | None:
+    """Fit a quadratic surface to `values` on `mask`, with 3-sigma outlier rejection.
+
+    Returns the surface over the whole grid as float32, or None with fewer than six
+    samples.
+    """
+    rows, cols = np.nonzero(mask & np.isfinite(values))
+    if rows.size < 6:
+        return None
+    if rows.size > max_samples:
+        pick = np.random.default_rng(seed).choice(rows.size, max_samples, replace=False)
+        rows, cols = rows[pick], cols[pick]
+    design = _quadratic_design(rows, cols, values.shape)
+    samples = values[rows, cols].astype(np.float64)
+    keep = np.ones(samples.size, dtype=bool)
+    for _ in range(n_iter):
+        coef = np.linalg.lstsq(design[keep], samples[keep], rcond=None)[0]
+        resid = samples - design @ coef
+        center = np.median(resid[keep])
+        scale = 1.4826 * np.median(np.abs(resid[keep] - center))
+        keep = np.abs(resid - center) <= 3 * max(scale, 1e-12)
+    grid_rows, grid_cols = np.indices(values.shape)
+    surface = (
+        _quadratic_design(grid_rows.ravel(), grid_cols.ravel(), values.shape) @ coef
+    )
+    return surface.reshape(values.shape).astype(np.float32)
 
 
 def flag_detached_pieces(
@@ -331,28 +374,10 @@ def flag_detached_pieces(
     n_sources = np.bincount(labels[usable], minlength=count + 1)
     n_sources[0] = 0
     main = int(np.argmax(n_sources))
-    rows, cols = np.nonzero(usable & (labels == main))
-    if rows.size < 6 * min_sources:
+    main_sources = usable & (labels == main)
+    if np.count_nonzero(main_sources) < 6 * min_sources:
         return flagged, surface, []
-    if rows.size > max_fit_samples:
-        pick = np.random.default_rng(0).choice(
-            rows.size, max_fit_samples, replace=False
-        )
-        rows, cols = rows[pick], cols[pick]
-    values = phase[rows, cols].astype(np.float64)
-    design = _quadratic_design(rows, cols, shape)
-    keep = np.ones(values.size, dtype=bool)
-    for _ in range(3):
-        coef = np.linalg.lstsq(design[keep], values[keep], rcond=None)[0]
-        resid = values - design @ coef
-        scale = 1.4826 * np.median(np.abs(resid[keep] - np.median(resid[keep])))
-        keep = np.abs(resid - np.median(resid[keep])) <= 3 * max(scale, 1e-12)
-    grid_rows, grid_cols = np.indices(shape)
-    surface = (
-        (_quadratic_design(grid_rows.ravel(), grid_cols.ravel(), shape) @ coef)
-        .reshape(shape)
-        .astype(np.float32)
-    )
+    surface = quadratic_surface(phase, main_sources, max_fit_samples)
 
     residual = np.where(usable, phase - surface, np.nan)
     block_px = max(int(block_px), 1)
@@ -479,6 +504,7 @@ def filter_ionosphere_robust(
         noise=noise if known_noise else None,
         exclude_noise_factor=settings.robust_exclude_noise_factor,
         exclude_mask=exclude_mask,
+        detrend=settings.robust_detrend,
     )
     if flagged is not None and flagged.any():
         out = np.where(flagged, surface, out).astype(np.float32)

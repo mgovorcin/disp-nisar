@@ -110,6 +110,13 @@ class IonosphereFilterOptions(YamlModel):
         gt=0,
         description="Robust method: block size of the coarse background, in meters",
     )
+    robust_detrend: bool = Field(
+        False,
+        description=(
+            "Robust method: remove a quadratic surface fitted to the sources before"
+            " background clipping and smoothing, and add it back after"
+        ),
+    )
     robust_island_sigma: float | None = Field(
         None,
         gt=0,

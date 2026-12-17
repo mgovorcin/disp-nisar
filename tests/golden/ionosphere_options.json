@@ -17,6 +17,7 @@
     "restore_mask": false,
     "robust_clip_block_m": 10000.0,
     "robust_clip_cycles": 0.2,
+    "robust_detrend": false,
     "robust_exclude_noise_factor": 3.0,
     "robust_fallback_sigma_m": 10000.0,
     "robust_island_max_fraction": 0.05,
