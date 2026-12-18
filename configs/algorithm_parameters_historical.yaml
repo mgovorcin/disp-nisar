@@ -381,6 +381,7 @@ ionosphere_options:
   method: main_side
   smooth_sigma_m: 400.0  # Fallback if filtering.sigma_m is null.
   mask_erosion_px: 3    # Fallback if filtering.donor_erosion_px is null.
+  mask_water: true      # main_diff: water is neither a donor nor unwrapped across.
   filtering:
     # guided: guide filter -> fill -> restore original valid -> final filter.
     # smooth_iono: existing nearest-fill + Gaussian implementation.

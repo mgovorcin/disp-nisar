@@ -612,11 +612,12 @@ def test_shipped_historical_parameters_keep_the_default_estimator():
 
 
 @pytest.mark.parametrize("name", ["historical", "forward"])
-def test_shipped_parameters_select_the_robust_filter(name):
+def test_shipped_parameters_select_the_main_diff_recipe(name):
     path = Path(__file__).parents[1] / f"configs/algorithm_parameters_{name}.yaml"
     options = AlgorithmParameters.from_yaml(path).ionosphere_options
 
     assert options.method == "main_side"
+    assert options.mask_water is True
     assert options.filtering.method == "robust"
     assert options.filtering.sigma_m == (2000.0, 2000.0)
     assert options.filtering.robust_near_range_exclude_km == 8.0
