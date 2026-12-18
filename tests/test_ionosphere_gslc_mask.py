@@ -7,7 +7,9 @@ from rasterio.crs import CRS
 
 from disp_nisar.ionosphere._main_diff_io import Grid
 from disp_nisar.ionosphere.gslc_mask import (
+    apply_land_mask,
     prepare_gslc_mask_cache,
+    read_land_mask,
     reduce_gslc_mask,
 )
 
@@ -112,3 +114,65 @@ def test_prepare_cache_writes_reduced_masks_and_reuses_them(tmp_path, codes):
 def test_prepare_cache_rejects_a_bad_band(tmp_path):
     with pytest.raises(ValueError, match="band must be A or B"):
         prepare_gslc_mask_cache(tmp_path / "x.h5", "C", TARGET, tmp_path)
+
+
+def _write_land(path, land, transform, nodata=None):
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=land.shape[0],
+        width=land.shape[1],
+        count=1,
+        dtype="uint8",
+        crs=CRS_,
+        transform=transform,
+        nodata=nodata,
+    ) as dst:
+        dst.write(land, 1)
+    return path
+
+
+def test_land_mask_is_read_by_nearest_neighbour(tmp_path):
+    land = np.ones((80, 120), np.uint8)
+    land[:, 60:] = 0
+    land[:4, :4] = 255
+    path = _write_land(tmp_path / "land.tif", land, NATIVE.transform, nodata=255)
+
+    out = read_land_mask(path, TARGET)
+
+    assert out.shape == (20, 30)
+    assert out[:, :15].all()
+    assert not out[:, 15:].any()
+
+
+def test_land_mask_counts_outside_its_extent_as_land(tmp_path):
+    land = np.zeros((10, 10), np.uint8)
+    path = _write_land(tmp_path / "land.tif", land, NATIVE.transform)
+
+    out = read_land_mask(path, TARGET)
+
+    assert not out[:2, :2].any()
+    assert out[3:].all() and out[:, 3:].all()
+
+
+def test_apply_land_mask_zeroes_water_and_reuses_copies(tmp_path, codes):
+    source = tmp_path / "NISAR_L2_GSLC_20260101.h5"
+    _write_gslc(source, codes)
+    masks = prepare_gslc_mask_cache(source, "A", TARGET, tmp_path / "masks")
+    land = np.ones((20, 30), bool)
+    land[:, :10] = False
+
+    out = apply_land_mask(masks, land)
+
+    assert out["inside"].name == "20260101_A_inside_land.tif"
+    for kind in ("valid", "inside"):
+        with rasterio.open(masks[kind]) as ds:
+            original = ds.read(1)
+        with rasterio.open(out[kind]) as ds:
+            masked = ds.read(1)
+        assert not masked[:, :10].any()
+        np.testing.assert_array_equal(masked[:, 10:], original[:, 10:])
+    before = out["valid"].stat().st_mtime_ns
+    apply_land_mask(masks, ~land)
+    assert out["valid"].stat().st_mtime_ns == before

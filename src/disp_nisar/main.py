@@ -723,6 +723,7 @@ def _run_main_diff_workflow(
             else None
         ),
         strict_network=not (has_compressed or forward),
+        land_mask_file=cfg.mask_file,
     )
     # _prune_block_dirs(cfg_b.work_directory)
     return result

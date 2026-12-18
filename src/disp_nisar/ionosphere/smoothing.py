@@ -18,6 +18,7 @@ The combined screen is what is smoothed, so non-dispersive terms have already ca
 
 from __future__ import annotations
 
+import logging
 import warnings
 from typing import Iterable
 
@@ -35,6 +36,8 @@ from .ionosphere_filter import (
 from .options import IonosphereFilterOptions
 
 _TRUNCATE = 4.0
+
+logger = logging.getLogger(__name__)
 
 
 def normalized_convolution(
@@ -273,6 +276,125 @@ def smooth_screen(
     return np.where(footprint, out, np.nan).astype(np.float32), sources
 
 
+def _quadratic_design(rows: np.ndarray, cols: np.ndarray, shape: tuple[int, int]):
+    y = rows / max(shape[0], 1) - 0.5
+    x = cols / max(shape[1], 1) - 0.5
+    return np.column_stack([np.ones_like(x), x, y, x * x, x * y, y * y])
+
+
+def flag_detached_pieces(
+    phase: np.ndarray,
+    sources: np.ndarray,
+    footprint: np.ndarray,
+    block_px: int,
+    n_sigma: float,
+    max_fraction: float = 0.05,
+    min_sources: int = 50,
+    max_fit_samples: int = 200_000,
+) -> tuple[np.ndarray, np.ndarray, list[dict]]:
+    """Flag detached footprint pieces whose level disagrees with the largest piece.
+
+    Parameters
+    ----------
+    phase : np.ndarray
+        Unwrapped screen samples.
+    sources : np.ndarray
+        Pixels usable as samples.
+    footprint : np.ndarray
+        Output domain. Its 8-connected pieces are the detached pieces.
+    block_px : int
+        Block size of the deviation scale.
+    n_sigma : float
+        Flag a piece whose median residual is more than this many robust
+        deviations from the largest piece's.
+    max_fraction : float
+        Pieces larger than this fraction of the largest piece are not checked.
+    min_sources : int
+        Pieces with fewer source pixels are not checked.
+    max_fit_samples : int
+        Largest number of samples in the quadratic fit.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, list[dict]]
+        Flagged pixels, the quadratic fit over the whole grid (NaN when there is
+        no fit), and one record per checked piece.
+
+    """
+    shape = phase.shape
+    flagged = np.zeros(shape, dtype=bool)
+    surface = np.full(shape, np.nan, dtype=np.float32)
+    labels, count = ndimage.label(footprint, structure=np.ones((3, 3), dtype=bool))
+    if count < 2:
+        return flagged, surface, []
+    usable = sources & footprint & np.isfinite(phase)
+    n_sources = np.bincount(labels[usable], minlength=count + 1)
+    n_sources[0] = 0
+    main = int(np.argmax(n_sources))
+    rows, cols = np.nonzero(usable & (labels == main))
+    if rows.size < 6 * min_sources:
+        return flagged, surface, []
+    if rows.size > max_fit_samples:
+        pick = np.random.default_rng(0).choice(
+            rows.size, max_fit_samples, replace=False
+        )
+        rows, cols = rows[pick], cols[pick]
+    values = phase[rows, cols].astype(np.float64)
+    design = _quadratic_design(rows, cols, shape)
+    keep = np.ones(values.size, dtype=bool)
+    for _ in range(3):
+        coef = np.linalg.lstsq(design[keep], values[keep], rcond=None)[0]
+        resid = values - design @ coef
+        scale = 1.4826 * np.median(np.abs(resid[keep] - np.median(resid[keep])))
+        keep = np.abs(resid - np.median(resid[keep])) <= 3 * max(scale, 1e-12)
+    grid_rows, grid_cols = np.indices(shape)
+    surface = (
+        (_quadratic_design(grid_rows.ravel(), grid_cols.ravel(), shape) @ coef)
+        .reshape(shape)
+        .astype(np.float32)
+    )
+
+    residual = np.where(usable, phase - surface, np.nan)
+    block_px = max(int(block_px), 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        blocks = take_looks(
+            np.where(labels == main, residual, np.nan),
+            block_px,
+            block_px,
+            "nanmedian",
+            edge_strategy="pad",
+        )
+    blocks = blocks[np.isfinite(blocks)]
+    if blocks.size < 4:
+        return flagged, surface, []
+    level = float(np.median(blocks))
+    sigma = max(1.4826 * float(np.median(np.abs(blocks - level))), 1e-6)
+
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    records = []
+    for piece, box in enumerate(ndimage.find_objects(labels), start=1):
+        if piece == main or box is None or n_sources[piece] < min_sources:
+            continue
+        if sizes[piece] > max_fraction * sizes[main]:
+            continue
+        inside = labels[box] == piece
+        offset = float(np.nanmedian(residual[box][inside])) - level
+        bad = abs(offset) > n_sigma * sigma
+        if bad:
+            flagged[box] |= inside
+        records.append(
+            {
+                "piece": piece,
+                "pixels": int(sizes[piece]),
+                "offset": offset,
+                "sigma": sigma,
+                "flagged": bool(bad),
+            }
+        )
+    return flagged, surface, records
+
+
 def filter_ionosphere_robust(
     phase: np.ndarray,
     *,
@@ -283,6 +405,7 @@ def filter_ionosphere_robust(
     sigma_m: tuple[float, float],
     noise: np.ndarray | None = None,
     exclude_mask: np.ndarray | None = None,
+    flag_out: np.ndarray | None = None,
 ) -> np.ndarray:
     """Apply robust smoothing to an aligned unwrapped phase array.
 
@@ -300,6 +423,9 @@ def filter_ionosphere_robust(
         Empirical noise of the stack. Without it, pixels are weighted equally.
     exclude_mask : np.ndarray, optional
         Pixels never used as sources, such as the near-range band.
+    flag_out : np.ndarray, optional
+        Boolean array set in place to the detached pieces flagged by
+        `settings.robust_island_sigma`.
 
     Returns
     -------
@@ -310,8 +436,31 @@ def filter_ionosphere_robust(
     data = _float_array(phase)
     domain = _mask_array(footprint, data.shape)
     valid = _mask_array(donor_mask, data.shape) & domain & np.isfinite(data)
+    if flag_out is not None:
+        flag_out[...] = False
     if not valid.any():
         return np.full(data.shape, np.nan, np.float32)
+    flagged = None
+    if settings.robust_island_sigma is not None:
+        candidates = valid if exclude_mask is None else valid & ~exclude_mask
+        flagged, surface, records = flag_detached_pieces(
+            data,
+            candidates,
+            domain,
+            int(settings.robust_clip_block_m / pixel_size_m[1]),
+            settings.robust_island_sigma,
+            settings.robust_island_max_fraction,
+        )
+        for record in records:
+            logger.info(
+                "Detached piece %(piece)d (%(pixels)d px): offset %(offset).2f rad,"
+                " sigma %(sigma).2f rad, flagged %(flagged)s",
+                record,
+            )
+        if flagged.any():
+            exclude_mask = flagged if exclude_mask is None else exclude_mask | flagged
+        if flag_out is not None:
+            flag_out[...] = flagged
     known_noise = noise is not None and bool(np.isfinite(noise).any())
     out, _ = smooth_screen(
         data,
@@ -331,4 +480,6 @@ def filter_ionosphere_robust(
         exclude_noise_factor=settings.robust_exclude_noise_factor,
         exclude_mask=exclude_mask,
     )
+    if flagged is not None and flagged.any():
+        out = np.where(flagged, surface, out).astype(np.float32)
     return out

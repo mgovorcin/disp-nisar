@@ -110,6 +110,25 @@ class IonosphereFilterOptions(YamlModel):
         gt=0,
         description="Robust method: block size of the coarse background, in meters",
     )
+    robust_island_sigma: float | None = Field(
+        None,
+        gt=0,
+        description=(
+            "Robust method: a detached footprint piece whose median departs from a"
+            " quadratic fit to the largest piece by more than this many robust"
+            " deviations is not used as a source and takes the fit instead. If None,"
+            " disables the check"
+        ),
+    )
+    robust_island_max_fraction: float = Field(
+        0.05,
+        gt=0,
+        le=1,
+        description=(
+            "Robust method: largest detached piece checked, as a fraction of the"
+            " largest piece's area"
+        ),
+    )
 
     @field_validator("sigma_m")
     @classmethod
@@ -198,6 +217,13 @@ class IonosphereOptions(YamlModel):
         ge=0,
         description=(
             "Column erosion in pixels, used if filtering.donor_erosion_px is None"
+        ),
+    )
+    mask_water: bool = Field(
+        False,
+        description=(
+            "Remove water from the donors and the unwrapping footprint of both bands,"
+            " so neither band is unwrapped across water. Needs a land mask"
         ),
     )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)

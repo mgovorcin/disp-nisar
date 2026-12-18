@@ -604,3 +604,53 @@ def test_a_reference_in_a_gap_stops_the_export(stack, unwrap_calls):
     _write(similarity, values, TRANSFORM_A)
     with pytest.raises(ValueError, match="no supported ionosphere estimate"):
         run_main_diff_estimation(**stack, options=options)
+
+
+def _water_strip(tmp_path):
+    """Land mask on the A grid with water over A columns 120-139."""
+    land = np.ones(SHAPE_A, np.uint8)
+    land[:, 120:140] = 0
+    return _write(tmp_path / "land.tif", land, TRANSFORM_A)
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_water_keeps_water_out_of_the_unwrapping(stack, tmp_path):
+    outputs = run_main_diff_estimation(
+        **stack,
+        options=_options(mask_water=True, keep_intermediates=True),
+        land_mask_file=_water_strip(tmp_path),
+    )
+
+    out_dir = stack["out_dir"]
+    pair = out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}"
+    # B columns 90-104 lie under the strip
+    assert not _read(pair / "donor.tif")[:, 91:104].any()
+    assert _read(pair / "donor.tif")[:, 20:80].all()
+    assert (out_dir / "masks" / f"{DATES[0]}_B_inside_land.tif").is_file()
+    correction = _read(outputs[0])
+    assert np.isnan(correction[:, 122:138]).all()
+    assert np.isfinite(correction[25:-25, 25:100]).all()
+
+
+def test_mask_water_needs_a_land_mask(stack):
+    with pytest.raises(ValueError, match="needs a land mask"):
+        run_main_diff_estimation(**stack, options=_options(mask_water=True))
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_switching_mask_water_stops_a_resume(stack, tmp_path):
+    run_main_diff_estimation(**stack, options=_options())
+    with pytest.raises(ValueError, match="used different"):
+        run_main_diff_estimation(
+            **stack,
+            options=_options(mask_water=True),
+            land_mask_file=_water_strip(tmp_path),
+        )
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_land_mask_is_ignored_without_mask_water(stack, tmp_path):
+    run_main_diff_estimation(
+        **stack, options=_options(), land_mask_file=_water_strip(tmp_path)
+    )
+    assert not list((stack["out_dir"] / "masks").glob("*_land.tif"))
