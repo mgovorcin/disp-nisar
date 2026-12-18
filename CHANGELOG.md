@@ -23,10 +23,16 @@
 - The wrapped D filter, its coherence and its donor-density test pad the coarse grid
   with no-data instead of mirroring it, so pixels at the grid edge are no longer
   filled from reflected copies of themselves.
-- `main_diff` runs in forward mode on the common real-date pairs of A and B, with B
-  phase-linked only on the real acquisitions.
+- `main_diff` runs in forward mode, and with compressed SLCs, on the pairs of real
+  acquisitions that A and B share.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and
   per-output filtering in parallel processes, with the same output.
+- The shipped historical and forward algorithm parameters set
+  `ionosphere_options.filtering.method: robust` with a 2 km kernel, so a `main_diff`
+  run uses the detrend, background clip, noise weights and 8 km near-range cut.
+  They also set `ionosphere_options.mask_water: true`, which keeps water out of the
+  `main_diff` unwrapping footprint, and `ionosphere_options.n_workers: 8`.
+  `main_side` does not read these settings.
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.
