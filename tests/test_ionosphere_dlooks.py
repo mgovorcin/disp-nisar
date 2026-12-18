@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from affine import Affine
 from rasterio.crs import CRS
+from scipy import ndimage
 
 from disp_nisar.ionosphere._main_diff_io import Grid
 from disp_nisar.ionosphere.dlooks import (
@@ -287,3 +288,19 @@ def test_unwrap_about_is_nan_where_the_reference_is():
     out = unwrap_about(ifg, np.ones((5, 5), bool), ref)
     assert np.isnan(out[0]).all()
     np.testing.assert_allclose(out[1:], 0.4, atol=1e-6)
+
+
+def test_wrapped_filter_treats_beyond_the_edge_as_no_data():
+    phase = np.zeros((20, 20))
+    phase[:, -1] = 1.0
+    donor = np.ones(phase.shape, bool)
+    out = filter_wrapped(np.exp(1j * phase), donor, donor, 2.0)
+    pad = 12
+    unit = np.pad(np.exp(1j * phase), pad)
+    weight = np.pad(donor.astype(float), pad)
+    smooth = ndimage.gaussian_filter(unit.real, 2.0) + 1j * ndimage.gaussian_filter(
+        unit.imag, 2.0
+    )
+    expected = np.angle(smooth)[pad:-pad, pad:-pad]
+    assert (ndimage.gaussian_filter(weight, 2.0)[pad:-pad, pad:-pad] > 0).all()
+    np.testing.assert_allclose(out, expected, atol=1e-5)

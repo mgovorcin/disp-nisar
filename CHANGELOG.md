@@ -20,6 +20,9 @@
   the Gaussian-filtered D, instead of the filtered D. The filter still decides the
   path and the cycle. Set `ionosphere_options.d_wrapped_smooth` to true for the
   filtered D.
+- The wrapped D filter, its coherence and its donor-density test pad the coarse grid
+  with no-data instead of mirroring it, so pixels at the grid edge are no longer
+  filled from reflected copies of themselves.
 - `main_diff` runs in forward mode on the common real-date pairs of A and B, with B
   phase-linked only on the real acquisitions.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and

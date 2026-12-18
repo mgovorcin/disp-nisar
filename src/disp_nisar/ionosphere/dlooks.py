@@ -122,6 +122,11 @@ def reduce_pair_d(
     )
 
 
+def _zero_padded_gaussian(array: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Gaussian filter of `array` padded with zeros beyond its edges, cropped back."""
+    return ndimage.gaussian_filter(array, sigma_px, mode="constant", cval=0.0)
+
+
 def filter_wrapped(
     ifg: np.ndarray,
     donor: np.ndarray,
@@ -161,9 +166,9 @@ def filter_wrapped(
     center = unit[use].sum()
     center = center / abs(center) if abs(center) > 0 else 1.0
     unit *= np.conj(center)
-    weight = ndimage.gaussian_filter(use.astype(np.float64), sigma_px)
-    real = ndimage.gaussian_filter(unit.real, sigma_px)
-    imag = ndimage.gaussian_filter(unit.imag, sigma_px)
+    weight = _zero_padded_gaussian(use.astype(np.float64), sigma_px)
+    real = _zero_padded_gaussian(unit.real, sigma_px)
+    imag = _zero_padded_gaussian(unit.imag, sigma_px)
     smooth = real + 1j * imag
     phase = np.angle(smooth) + np.angle(center)
     defined = inside & (weight > 1e-3) & (np.abs(smooth) > 0)
@@ -219,9 +224,9 @@ def phasor_coherence(ifg: np.ndarray, donor: np.ndarray, sigma_px: float) -> np.
     use = donor & (np.abs(ifg) > 0)
     unit = np.zeros(ifg.shape, dtype=np.complex128)
     np.divide(ifg, np.abs(ifg), out=unit, where=use)
-    weight = ndimage.gaussian_filter(use.astype(np.float64), sigma_px)
-    real = ndimage.gaussian_filter(unit.real, sigma_px)
-    imag = ndimage.gaussian_filter(unit.imag, sigma_px)
+    weight = _zero_padded_gaussian(use.astype(np.float64), sigma_px)
+    real = _zero_padded_gaussian(unit.real, sigma_px)
+    imag = _zero_padded_gaussian(unit.imag, sigma_px)
     smooth = real + 1j * imag
     out = np.zeros(ifg.shape, dtype=np.float64)
     np.divide(np.abs(smooth), weight, out=out, where=weight > 1e-3)
@@ -331,9 +336,7 @@ def auto_wrapped(
     """
     phase = filter_wrapped(ifg, donor, inside, sigma_px)
     supported = (
-        ndimage.gaussian_filter(
-            (donor & (np.abs(ifg) > 0)).astype(np.float64), sigma_px
-        )
+        _zero_padded_gaussian((donor & (np.abs(ifg) > 0)).astype(np.float64), sigma_px)
         >= min_density
     )
     coherent = (phasor_coherence(ifg, donor, sigma_px) > min_coherence) & supported
