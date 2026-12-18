@@ -170,6 +170,33 @@ def filter_wrapped(
     return np.where(defined, phase, np.nan).astype(np.float32)
 
 
+def unwrap_about(
+    ifg: np.ndarray, donor: np.ndarray, reference: np.ndarray
+) -> np.ndarray:
+    """Unwrap each donor's phase about a continuous reference phase.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that keep a value.
+    reference : np.ndarray
+        Continuous phase in radians, such as the output of `filter_wrapped`.
+
+    Returns
+    -------
+    np.ndarray
+        `reference` plus the donor phase relative to it wrapped into (-pi, pi];
+        NaN off the donors and where `reference` is not finite.
+
+    """
+    use = donor & (np.abs(ifg) > 0) & np.isfinite(reference)
+    ref = np.where(use, reference, 0.0)
+    residual = np.angle(ifg * np.exp(-1j * ref))
+    return np.where(use, ref + residual, np.nan).astype(np.float32)
+
+
 def phasor_coherence(ifg: np.ndarray, donor: np.ndarray, sigma_px: float) -> np.ndarray:
     """Magnitude of the normalized Gaussian mean of the donor phasors.
 
@@ -439,6 +466,8 @@ def unwrap_d_coarse(
     else:
         path = "unwrap"
     (folder.parent / "D_path.txt").write_text(path + "\n")
+    if coarse_phase is not None and not options.d_wrapped_smooth:
+        coarse_phase = unwrap_about(ifg, coarse_donor, coarse_phase)
     if coarse_phase is not None:
         write(folder / "D_coarse.wrapped.tif", coarse_phase, coarse, np.nan)
         return _write_fine(

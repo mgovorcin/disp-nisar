@@ -16,6 +16,10 @@
   and checks the result; if the check fails it removes a planar ramp and checks
   again, and if that fails it unwraps. Each pair records the path it took in
   `D_path.txt`. Set it to `unwrap` for the previous result.
+- The wrapped and auto D paths keep each coarse donor's own phase, unwrapped about
+  the Gaussian-filtered D, instead of the filtered D. The filter still decides the
+  path and the cycle. Set `ionosphere_options.d_wrapped_smooth` to true for the
+  filtered D.
 - `main_diff` runs in forward mode on the common real-date pairs of A and B, with B
   phase-linked only on the real acquisitions.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and

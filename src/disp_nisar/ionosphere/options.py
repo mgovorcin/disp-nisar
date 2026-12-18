@@ -311,7 +311,18 @@ class IonosphereOptions(YamlModel):
         2.0,
         gt=0,
         le=50,
-        description="Gaussian sigma, in coarse D pixels, for d_method='wrapped'",
+        description=(
+            "Gaussian sigma, in coarse D pixels, of the filtered D that the wrapped"
+            " and auto paths test and centre on"
+        ),
+    )
+    d_wrapped_smooth: bool = Field(
+        False,
+        description=(
+            "Wrapped and auto paths: keep the Gaussian-filtered D. When false, each"
+            " donor keeps its own phase, unwrapped about the filtered D, and"
+            " non-donor pixels are left for the upsampling to fill"
+        ),
     )
     d_looks_min_fraction: float = Field(
         0.1,

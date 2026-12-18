@@ -13,6 +13,7 @@ from disp_nisar.ionosphere.dlooks import (
     filter_wrapped,
     phasor_coherence,
     reduce_pair_d,
+    unwrap_about,
     upsample_unwrapped,
     wrapped_is_safe,
 )
@@ -261,3 +262,28 @@ def test_auto_ignores_steps_in_a_corridor_fed_by_a_few_scattered_donors():
     ifg = np.where(donor, np.exp(1j * truth), 0)
     assert auto_wrapped(ifg, donor, inside, 1.0, 0.35, min_density=0.0)[1] == "unwrap"
     assert auto_wrapped(ifg, donor, inside, 1.0, 0.35)[1] == "wrapped"
+
+
+def test_unwrap_about_keeps_donor_noise_and_the_reference_cycle():
+    rng = np.random.default_rng(1)
+    rows, cols = np.mgrid[:30, :40]
+    truth = np.pi + 0.05 * cols  # crosses the +-pi cut
+    noisy = truth + rng.normal(0, 0.5, truth.shape)
+    donor = np.ones(truth.shape, bool)
+    donor[10:15, 10:15] = False
+    ifg = np.exp(1j * noisy)
+    out = unwrap_about(
+        ifg, donor, filter_wrapped(ifg, donor, np.ones(truth.shape, bool), 2.0)
+    )
+    assert np.isnan(out[10:15, 10:15]).all()
+    shift = np.round(np.nanmedian(out - noisy) / (2 * np.pi)) * 2 * np.pi
+    np.testing.assert_allclose((out - shift)[donor], noisy[donor], atol=1e-5)
+
+
+def test_unwrap_about_is_nan_where_the_reference_is():
+    ifg = np.exp(1j * np.full((5, 5), 0.4))
+    ref = np.zeros((5, 5))
+    ref[0] = np.nan
+    out = unwrap_about(ifg, np.ones((5, 5), bool), ref)
+    assert np.isnan(out[0]).all()
+    np.testing.assert_allclose(out[1:], 0.4, atol=1e-6)

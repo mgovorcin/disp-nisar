@@ -7,6 +7,7 @@
   "d_wrapped_max_cycles": 0.35,
   "d_wrapped_min_step_pixels": 10,
   "d_wrapped_sigma_px": 2.0,
+  "d_wrapped_smooth": false,
   "epoch_outage_min_correlation": 0.6,
   "epoch_outage_ratio": 0.5,
   "epoch_outage_sigma_m": 2000.0,

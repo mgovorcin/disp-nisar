@@ -282,6 +282,35 @@ def test_wrapped_d_skips_the_d_unwrap_and_gives_the_same_correction(
     )
 
 
+def test_wrapped_d_keeps_donor_phase_unless_asked_to_smooth(stack, unwrap_calls):
+    run_main_diff_estimation(
+        **stack,
+        options=_options(d_looks=10, d_method="wrapped", keep_intermediates=True),
+    )
+    coarse = sorted(Path(stack["out_dir"]).rglob("D_coarse.wrapped.tif"))
+    raw = {p: _read(p) for p in coarse}
+
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            d_looks=10,
+            d_method="wrapped",
+            d_wrapped_smooth=True,
+            keep_intermediates=True,
+            resume=False,
+        ),
+    )
+
+    assert coarse
+    assert not any("D_" in Path(str(call)).name for call in unwrap_calls)
+    for p, unfiltered in raw.items():
+        smooth = _read(p)
+        both = np.isfinite(unfiltered) & np.isfinite(smooth)
+        assert both.any()
+        assert np.abs(unfiltered - smooth)[both].max() > 1e-4
+        assert np.abs(unfiltered - smooth)[both].max() < np.pi
+
+
 def test_auto_d_takes_the_wrapped_path_on_a_smooth_ionosphere(stack, unwrap_calls):
     out = run_main_diff_estimation(
         **stack, options=_options(d_looks=10, d_method="auto")
