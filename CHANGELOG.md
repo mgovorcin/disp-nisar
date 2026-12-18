@@ -27,6 +27,10 @@
   phase-linked only on the real acquisitions.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and
   per-output filtering in parallel processes, with the same output.
+- The shipped historical and forward algorithm parameters set
+  `ionosphere_options.filtering.method: robust` with a 2 km kernel, so a `main_diff`
+  run uses the detrend, background clip, noise weights and 8 km near-range cut.
+  `main_side` does not read these settings.
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.

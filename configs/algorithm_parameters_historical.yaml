@@ -384,8 +384,10 @@ ionosphere_options:
   filtering:
     # guided: guide filter -> fill -> restore original valid -> final filter.
     # smooth_iono: existing nearest-fill + Gaussian implementation.
-    method: guided
-    sigma_m: [300.0, 300.0]  # (row, column), Gaussian standard deviations in meters.
+    # robust: detrend, background clip, noise-weighted normalized convolution with
+    #   the near-range band filled from the interior (robust_* fields).
+    method: robust
+    sigma_m: [2000.0, 2000.0]  # (row, column), Gaussian standard deviations in meters.
     kernel_size_px: null    # Optional positive odd (row, column) lengths.
     truncate: 4.0
     guide_filter_method: median_gaussian  # median_gaussian | gaussian | none
