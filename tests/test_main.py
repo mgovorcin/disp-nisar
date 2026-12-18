@@ -203,6 +203,7 @@ def _run_workflow(
         stitched_ifg_paths=["a.int.tif"],
         stitched_cor_paths=["a.cor.tif"],
         stitched_similarity_file="a_sim.tif",
+        unwrapped_paths=["a.unw.tif"],
     )
     return main._run_main_diff_workflow(
         cfg,
@@ -230,6 +231,7 @@ def test_main_diff_workflow_passes_both_bands_and_the_reference(main_diff_run):
     assert kwargs["band_a"].interferograms == ["a.int.tif"]
     assert kwargs["band_b"].interferograms == ["b.int.tif"]
     assert kwargs["band_a"].similarity == "a_sim.tif"
+    assert kwargs["band_a"].unwrapped == ["a.unw.tif"]
     assert kwargs["reference_a"] == (7, 9)
     assert (kwargs["f_A"], kwargs["f_B"]) == (1.2395e9, 1.2935e9)
     assert kwargs["out_dir"] == Path("scratch/ionosphere_main_diff")
