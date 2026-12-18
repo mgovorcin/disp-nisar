@@ -10,14 +10,60 @@ class IonosphereOptions(BaseModel):
     """Retain the existing estimator by default; main_diff is opt-in."""
 
     model_config = ConfigDict(extra="forbid")
-    method: Literal["main_side", "main_diff"] = "main_side"
-    mask_reduction: Literal["all_valid", "nearest"] = "all_valid"
-    correlation_threshold: float = Field(0.2, gt=0, le=1)
-    similarity_threshold: float = Field(0.4, gt=0, le=1)
-    min_valid_fraction: float = Field(1.0, gt=0, le=1)
-    min_phasor_magnitude: float = Field(0.1, gt=0, le=1)
-    block_size: int = Field(256, ge=16, le=2048)
-    mask_work_mb: int = Field(128, ge=16)
+    method: Literal["main_side", "main_diff"] = Field(
+        "main_side", description="Ionosphere estimator: main_side or main_diff."
+    )
+    mask_reduction: Literal["all_valid", "nearest"] = Field(
+        "all_valid",
+        description=(
+            "How the native GSLC mask is reduced to the B grid: all_valid needs every"
+            " overlapping native pixel valid, nearest takes the nearest native pixel."
+        ),
+    )
+    correlation_threshold: float = Field(
+        0.2,
+        gt=0,
+        le=1,
+        description=(
+            "Smallest correlation of a donor pixel; also the interpolation threshold"
+            " for unwrapping A (squared for D)."
+        ),
+    )
+    similarity_threshold: float = Field(
+        0.4,
+        gt=0,
+        le=1,
+        description=(
+            "Smallest phase similarity of a donor pixel; also the interpolation"
+            " threshold for unwrapping."
+        ),
+    )
+    min_valid_fraction: float = Field(
+        1.0,
+        gt=0,
+        le=1,
+        description=(
+            "Smallest valid-area fraction of a B pixel when A is averaged onto the B"
+            " grid."
+        ),
+    )
+    min_phasor_magnitude: float = Field(
+        0.1,
+        gt=0,
+        le=1,
+        description=(
+            "Smallest magnitude of the averaged unit phasor when A is averaged onto"
+            " the B grid."
+        ),
+    )
+    block_size: int = Field(
+        256, ge=16, le=2048, description="Block size, in B pixels, for reading pairs."
+    )
+    mask_work_mb: int = Field(
+        128,
+        ge=16,
+        description="Memory, in MB, for each tile of the GSLC mask reduction.",
+    )
     nlooks: float = Field(
         5.0,
         gt=0,
@@ -54,7 +100,13 @@ class IonosphereOptions(BaseModel):
             " inversion windows in parallel. 1 = sequential, the original behaviour."
         ),
     )
-    smoothing: Literal["legacy", "robust"] = "legacy"
+    smoothing: Literal["legacy", "robust"] = Field(
+        "legacy",
+        description=(
+            "Screen smoothing: legacy, or robust (background clip, noise weights,"
+            " support floor and near-range exclusion)."
+        ),
+    )
     smooth_sigma_px: float = Field(
         50.0,
         gt=0,
@@ -122,5 +174,9 @@ class IonosphereOptions(BaseModel):
             " the common real-date network, which is what forward mode needs."
         ),
     )
-    resume: bool = True
-    keep_intermediates: bool = False
+    resume: bool = Field(
+        True, description="Reuse finished masks and pairs from an earlier run."
+    )
+    keep_intermediates: bool = Field(
+        False, description="Keep the per-pair scratch folders."
+    )
