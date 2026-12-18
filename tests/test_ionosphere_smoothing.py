@@ -12,6 +12,7 @@ from disp_nisar.ionosphere.smoothing import (
     near_range_band,
     noise_weights,
     normalized_convolution,
+    quadratic_surface,
     smooth_screen,
 )
 
@@ -323,3 +324,78 @@ def test_detached_piece_records_its_offset():
     assert len(records) == 1
     assert records[0]["flagged"]
     assert records[0]["offset"] == pytest.approx(-3.0, abs=0.3)
+
+
+def test_quadratic_surface_recovers_a_quadratic_despite_outliers():
+    rows, cols = np.mgrid[0:200, 0:300]
+    truth = 0.5 + 0.01 * cols - 0.02 * rows + 3e-5 * cols * rows + 2e-5 * cols**2
+    values = truth.copy()
+    values[::7, ::11] += 50.0
+    surface = quadratic_surface(values, np.ones(values.shape, bool))
+    np.testing.assert_allclose(surface, truth, atol=1e-3)
+
+
+def test_quadratic_surface_fits_a_subsample_of_a_large_mask():
+    rows, cols = np.mgrid[0:200, 0:300]
+    truth = 0.5 + 0.01 * cols - 0.02 * rows + 3e-5 * cols * rows + 2e-5 * cols**2
+    mask = np.ones(truth.shape, bool)
+    surface = quadratic_surface(truth, mask, max_samples=50)
+    np.testing.assert_allclose(surface, truth, atol=1e-6)
+    again = quadratic_surface(truth + 1e-3 * np.sin(rows), mask, max_samples=50)
+    assert np.array_equal(
+        again, quadratic_surface(truth + 1e-3 * np.sin(rows), mask, max_samples=50)
+    )
+
+
+def test_quadratic_surface_needs_six_samples():
+    mask = np.zeros((10, 10), bool)
+    mask[0, :5] = True
+    assert quadratic_surface(np.ones((10, 10)), mask) is None
+
+
+def test_detrend_fills_an_excluded_edge_band_along_the_slope():
+    rows, cols = np.mgrid[0:200, 0:300]
+    truth = 0.02 * cols + 1e-4 * cols**2
+    everywhere = np.ones(truth.shape, bool)
+    kwargs = {
+        "sigma_px": 10.0,
+        "min_support": 0.2,
+        "fallback_sigma_px": 40.0,
+        "exclude_mask": cols < 40,
+    }
+    flat, _ = smooth_screen(truth, everywhere, everywhere, None, **kwargs)
+    detrended, _ = smooth_screen(
+        truth, everywhere, everywhere, None, detrend=True, **kwargs
+    )
+    edge = cols < 10
+    assert np.nanmean(np.abs(flat[edge] - truth[edge])) > 0.3
+    assert np.nanmax(np.abs(detrended[edge] - truth[edge])) < 1e-3
+
+
+def test_detrend_keeps_edge_pixels_on_a_slope_through_the_clip():
+    rows, cols = np.mgrid[0:300, 0:300]
+    truth = 0.05 * cols
+    footprint = cols < 150
+    kwargs = {
+        "sigma_px": 10.0,
+        "min_support": 0.2,
+        "fallback_sigma_px": 40.0,
+        "clip_max_dev": 0.5,
+        "clip_block_px": 50,
+    }
+    _, flat = smooth_screen(truth, footprint, footprint, None, **kwargs)
+    _, detrended = smooth_screen(
+        truth, footprint, footprint, None, detrend=True, **kwargs
+    )
+    edge = (cols > 140) & (cols < 148) & (rows > 20) & (rows < 280)
+    assert flat[edge].mean() < 0.5
+    assert detrended[edge].all()
+
+
+def test_dispatch_detrend_is_on_by_default():
+    assert IonosphereFilterOptions().robust_detrend is True
+    rows, cols = np.mgrid[:200, :200]
+    phase = 0.01 * cols + 2e-4 * cols**2
+    on = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=True))
+    off = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=False))
+    assert not np.allclose(on, off, equal_nan=True)

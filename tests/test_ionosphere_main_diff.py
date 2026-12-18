@@ -7,6 +7,7 @@ ionosphere. Only the unwrapper is replaced, since these phases do not wrap.
 
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -159,6 +160,7 @@ def stack(tmp_path):
 
 
 def _options(**kwargs):
+    kwargs.setdefault("d_method", "unwrap")
     kwargs.setdefault(
         "filtering",
         IonosphereFilterOptions(sigma_m=(120.0, 120.0), donor_erosion_px=(0, 0)),
@@ -259,6 +261,66 @@ def test_native_d_gives_the_same_correction_on_a_smooth_ionosphere(stack, unwrap
     np.testing.assert_allclose(
         _read(native[0])[interior], expected[interior], atol=1e-3
     )
+
+
+def test_wrapped_d_skips_the_d_unwrap_and_gives_the_same_correction(
+    stack, unwrap_calls
+):
+    unwrapped = run_main_diff_estimation(**stack, options=_options(d_looks=10))
+    expected = _read(unwrapped[0])
+    unwrap_calls.clear()
+
+    wrapped = run_main_diff_estimation(
+        **stack, options=_options(d_looks=10, d_method="wrapped", resume=False)
+    )
+
+    assert len(unwrap_calls) == len(PAIRS)
+    assert not any("D_" in Path(str(call)).name for call in unwrap_calls)
+    interior = (slice(25, -25), slice(25, -25))
+    np.testing.assert_allclose(
+        _read(wrapped[0])[interior], expected[interior], atol=2e-3
+    )
+
+
+def test_wrapped_d_keeps_donor_phase_unless_asked_to_smooth(stack, unwrap_calls):
+    run_main_diff_estimation(
+        **stack,
+        options=_options(d_looks=10, d_method="wrapped", keep_intermediates=True),
+    )
+    coarse = sorted(Path(stack["out_dir"]).rglob("D_coarse.wrapped.tif"))
+    raw = {p: _read(p) for p in coarse}
+
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            d_looks=10,
+            d_method="wrapped",
+            d_wrapped_smooth=True,
+            keep_intermediates=True,
+            resume=False,
+        ),
+    )
+
+    assert coarse
+    assert not any("D_" in Path(str(call)).name for call in unwrap_calls)
+    for p, unfiltered in raw.items():
+        smooth = _read(p)
+        both = np.isfinite(unfiltered) & np.isfinite(smooth)
+        assert both.any()
+        assert np.abs(unfiltered - smooth)[both].max() > 1e-4
+        assert np.abs(unfiltered - smooth)[both].max() < np.pi
+
+
+def test_auto_d_takes_the_wrapped_path_on_a_smooth_ionosphere(stack, unwrap_calls):
+    out = run_main_diff_estimation(
+        **stack, options=_options(d_looks=10, d_method="auto")
+    )
+
+    assert len(unwrap_calls) == len(PAIRS)
+    paths = sorted(Path(stack["out_dir"]).glob("pairs/*/D_path.txt"))
+    assert len(paths) == len(PAIRS)
+    assert {p.read_text().strip() for p in paths} == {"wrapped"}
+    assert np.isfinite(_read(out[0])).any()
 
 
 def test_changing_d_looks_stops_a_resume(stack, unwrap_calls):
@@ -654,3 +716,73 @@ def test_land_mask_is_ignored_without_mask_water(stack, tmp_path):
         **stack, options=_options(), land_mask_file=_water_strip(tmp_path)
     )
     assert not list((stack["out_dir"] / "masks").glob("*_land.tif"))
+
+
+def _outage_on_middle_date(stack, columns_m=(1600.0, 3200.0)):
+    """Correlation 0.1 over an x range in both bands for the pairs with DATES[1]."""
+    for band, shape, transform in (
+        ("A", SHAPE_A, TRANSFORM_A),
+        ("B", SHAPE_B, TRANSFORM_B),
+    ):
+        x, _ = _xy(shape, transform)
+        cor = np.where((x > columns_m[0]) & (x < columns_m[1]), 0.1, 0.9).astype("f4")
+        for i, j in ((0, 1), (1, 2)):
+            _write(
+                stack["out_dir"].parent / band / f"{DATES[i]}_{DATES[j]}.cor.tif",
+                cor,
+                transform,
+            )
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_drops_one_dates_bad_area_from_its_donors(stack):
+    _outage_on_middle_date(stack)
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            mask_epoch_outage=True,
+            epoch_outage_sigma_m=40.0,
+            correlation_threshold=0.05,
+            keep_intermediates=True,
+        ),
+    )
+
+    out_dir = stack["out_dir"]
+    with_date = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "donor.tif")
+    spanning = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[2]}" / "donor.tif")
+    inside = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "inside.tif")
+    # B columns 45-75 lie in x 1800-3000 m
+    assert not with_date[:, 45:75].any()
+    assert with_date[:, 5:35].all()
+    assert spanning[:, 45:75].all()
+    assert inside[:, 45:75].all()
+    outage = sorted(p.name for p in (out_dir / "masks").glob("*_outage.tif"))
+    assert outage == [
+        f"{DATES[1]}_A_valid_outage.tif",
+        f"{DATES[1]}_B_valid_outage.tif",
+    ]
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_off_keeps_the_bad_area_in_the_donors(stack):
+    _outage_on_middle_date(stack)
+    run_main_diff_estimation(
+        **stack,
+        options=_options(
+            mask_epoch_outage=False,
+            epoch_outage_sigma_m=40.0,
+            correlation_threshold=0.05,
+            keep_intermediates=True,
+        ),
+    )
+
+    out_dir = stack["out_dir"]
+    with_date = _read(out_dir / "pairs" / f"{DATES[0]}_{DATES[1]}" / "donor.tif")
+    assert with_date[:, 45:75].all()
+    assert not list((out_dir / "masks").glob("*_outage.tif"))
+
+
+@pytest.mark.usefixtures("unwrap_calls")
+def test_mask_epoch_outage_is_a_no_op_on_a_coherent_stack(stack):
+    run_main_diff_estimation(**stack, options=_options(mask_epoch_outage=True))
+    assert not list((stack["out_dir"] / "masks").glob("*_outage.tif"))

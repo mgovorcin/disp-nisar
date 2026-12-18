@@ -10,10 +10,19 @@ Only donor pixels contribute to a coarse block; the 1+0j interior placeholders t
 pair preparation writes never do. The unwrapped coarse D is filled by nearest neighbor
 inside the coarse footprint, upsampled bilinearly to the B grid, and the donor mask is
 reduced to the pixels where D has a value.
+
+With `d_method="wrapped"` the coarse D is not unwrapped: its donor phasors are
+smoothed by a normalized Gaussian and the phase is read about their circular mean
+(`filter_wrapped`). This holds while D varies by less than half a cycle across the
+frame, which is the usual case at the ionosphere's scale. `d_method="auto"` checks
+that (`wrapped_is_safe`); a pair that fails is retried with a planar ramp estimated
+from the wrapped phase removed (`estimate_ramp`), and is unwrapped only if that also
+fails. The path taken is written to `D_path.txt` and published with the pair.
 """
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Callable
 
@@ -29,6 +38,8 @@ from scipy import ndimage
 from ._main_diff_io import Grid
 from .options import IonosphereOptions
 from .utils import WORKING_TIFF_OPTIONS
+
+logger = logging.getLogger(__name__)
 
 
 def _block_sum(values: np.ndarray, looks: int) -> np.ndarray:
@@ -111,6 +122,235 @@ def reduce_pair_d(
     )
 
 
+def _zero_padded_gaussian(array: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Gaussian filter of `array` padded with zeros beyond its edges, cropped back."""
+    return ndimage.gaussian_filter(array, sigma_px, mode="constant", cval=0.0)
+
+
+def filter_wrapped(
+    ifg: np.ndarray,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    sigma_px: float,
+) -> np.ndarray:
+    """Smooth a wrapped phase by a normalized Gaussian of its donor phasors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram; only the phase of donor pixels is used.
+    donor : np.ndarray
+        Pixels that contribute.
+    inside : np.ndarray
+        Footprint where the result is defined.
+    sigma_px : float
+        Gaussian standard deviation in pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Phase in radians, continuous about the donors' circular mean (it can leave
+        (-pi, pi]), NaN outside `inside` and where no donor is within reach.
+
+    Raises
+    ------
+    ValueError
+        If there is no donor.
+
+    """
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    use = donor & (np.abs(ifg) > 0)
+    if not use.any():
+        raise ValueError("Wrapped D has no donor phase")
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    center = unit[use].sum()
+    center = center / abs(center) if abs(center) > 0 else 1.0
+    unit *= np.conj(center)
+    weight = _zero_padded_gaussian(use.astype(np.float64), sigma_px)
+    real = _zero_padded_gaussian(unit.real, sigma_px)
+    imag = _zero_padded_gaussian(unit.imag, sigma_px)
+    smooth = real + 1j * imag
+    phase = np.angle(smooth) + np.angle(center)
+    defined = inside & (weight > 1e-3) & (np.abs(smooth) > 0)
+    return np.where(defined, phase, np.nan).astype(np.float32)
+
+
+def unwrap_about(
+    ifg: np.ndarray, donor: np.ndarray, reference: np.ndarray
+) -> np.ndarray:
+    """Unwrap each donor's phase about a continuous reference phase.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that keep a value.
+    reference : np.ndarray
+        Continuous phase in radians, such as the output of `filter_wrapped`.
+
+    Returns
+    -------
+    np.ndarray
+        `reference` plus the donor phase relative to it wrapped into (-pi, pi];
+        NaN off the donors and where `reference` is not finite.
+
+    """
+    use = donor & (np.abs(ifg) > 0) & np.isfinite(reference)
+    ref = np.where(use, reference, 0.0)
+    residual = np.angle(ifg * np.exp(-1j * ref))
+    return np.where(use, ref + residual, np.nan).astype(np.float32)
+
+
+def phasor_coherence(ifg: np.ndarray, donor: np.ndarray, sigma_px: float) -> np.ndarray:
+    """Magnitude of the normalized Gaussian mean of the donor phasors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that contribute.
+    sigma_px : float
+        Gaussian standard deviation in pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Values in [0, 1]: 1 where the nearby donor phases agree, near 0 where they
+        are random; 0 where no donor is within reach.
+
+    """
+    use = donor & (np.abs(ifg) > 0)
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    weight = _zero_padded_gaussian(use.astype(np.float64), sigma_px)
+    real = _zero_padded_gaussian(unit.real, sigma_px)
+    imag = _zero_padded_gaussian(unit.imag, sigma_px)
+    smooth = real + 1j * imag
+    out = np.zeros(ifg.shape, dtype=np.float64)
+    np.divide(np.abs(smooth), weight, out=out, where=weight > 1e-3)
+    return np.clip(out, 0.0, 1.0)
+
+
+def wrapped_is_safe(
+    phase: np.ndarray,
+    donor: np.ndarray,
+    max_cycles: float,
+    coherent: np.ndarray | None = None,
+    min_steps: int = 1,
+) -> bool:
+    """Check that a filtered wrapped phase did not wrap.
+
+    Parameters
+    ----------
+    phase : np.ndarray
+        Output of `filter_wrapped`.
+    donor : np.ndarray
+        Pixels whose spread is tested.
+    max_cycles : float
+        Largest allowed departure from the circular mean, in cycles, at the 99.5th
+        percentile of the donors.
+    coherent : np.ndarray, optional
+        Pixels where neighbor steps are tested; all pixels when omitted.
+    min_steps : int
+        Number of steps that marks a wrap.
+
+    Returns
+    -------
+    bool
+        False if the spread exceeds `max_cycles` or if at least `min_steps` pairs of
+        neighboring pixels, both in `coherent`, differ by more than a quarter cycle,
+        which a smooth field only does where it wrapped.
+
+    """
+    use = donor & np.isfinite(phase)
+    if not use.any():
+        return False
+    center = np.angle(np.exp(1j * phase[use]).mean())
+    deviation = np.angle(np.exp(1j * (phase[use] - center)))
+    if np.percentile(np.abs(deviation), 99.5) > 2 * np.pi * max_cycles:
+        return False
+    tested = np.ones(phase.shape, dtype=bool) if coherent is None else coherent
+    steps = 0
+    for axis in (0, 1):
+        pair = np.diff(tested.astype(np.int8), axis=axis) == 0
+        pair &= np.take(tested, range(1, phase.shape[axis]), axis=axis)
+        with np.errstate(invalid="ignore"):
+            step = np.abs(np.diff(phase, axis=axis))
+        steps += int(np.count_nonzero(pair & (step > np.pi / 2)))
+    return steps < min_steps
+
+
+def estimate_ramp(ifg: np.ndarray, donor: np.ndarray) -> np.ndarray:
+    """Planar phase ramp from the mean phase step between neighboring donors.
+
+    Parameters
+    ----------
+    ifg : np.ndarray
+        Complex interferogram.
+    donor : np.ndarray
+        Pixels that contribute.
+
+    Returns
+    -------
+    np.ndarray
+        Ramp in radians on the grid of `ifg`, zero at the first pixel.
+
+    """
+    unit = np.zeros(ifg.shape, dtype=np.complex128)
+    use = donor & (np.abs(ifg) > 0)
+    np.divide(ifg, np.abs(ifg), out=unit, where=use)
+    step_x = np.angle(
+        (unit[:, 1:] * np.conj(unit[:, :-1]))[use[:, 1:] & use[:, :-1]].sum()
+    )
+    step_y = np.angle(
+        (unit[1:, :] * np.conj(unit[:-1, :]))[use[1:, :] & use[:-1, :]].sum()
+    )
+    rows, cols = np.mgrid[: ifg.shape[0], : ifg.shape[1]]
+    return step_y * rows + step_x * cols
+
+
+def auto_wrapped(
+    ifg: np.ndarray,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    sigma_px: float,
+    max_cycles: float,
+    min_coherence: float = 0.3,
+    min_steps: int = 10,
+    min_density: float = 0.5,
+) -> tuple[np.ndarray | None, str]:
+    """Filter D wrapped if that is safe, else with a ramp removed, else give up.
+
+    Neighbor steps are tested only where `phasor_coherence` exceeds `min_coherence`
+    and the Gaussian-weighted share of donors around the pixel is at least
+    `min_density`; a wrap needs at least `min_steps` of them (see `wrapped_is_safe`).
+
+    Returns
+    -------
+    tuple[np.ndarray | None, str]
+        The continuous phase (None when neither is safe) and the path taken:
+        "wrapped", "wrapped_ramp", or "unwrap".
+
+    """
+    phase = filter_wrapped(ifg, donor, inside, sigma_px)
+    supported = (
+        _zero_padded_gaussian((donor & (np.abs(ifg) > 0)).astype(np.float64), sigma_px)
+        >= min_density
+    )
+    coherent = (phasor_coherence(ifg, donor, sigma_px) > min_coherence) & supported
+    if wrapped_is_safe(phase, donor, max_cycles, coherent, min_steps):
+        return phase, "wrapped"
+    ramp = estimate_ramp(ifg, donor)
+    flat = ifg * np.exp(-1j * ramp)
+    residual = filter_wrapped(flat, donor, inside, sigma_px)
+    coherent = (phasor_coherence(flat, donor, sigma_px) > min_coherence) & supported
+    if wrapped_is_safe(residual, donor, max_cycles, coherent, min_steps):
+        return (residual + ramp).astype(np.float32), "wrapped_ramp"
+    return None, "unwrap"
+
+
 def upsample_unwrapped(
     coarse_unw: np.ndarray,
     coarse_inside: np.ndarray,
@@ -159,7 +399,7 @@ def unwrap_d_coarse(
     options: IonosphereOptions,
     unwrap: Callable,
 ) -> Path:
-    """Unwrap D at `options.d_looks` looks and write it on the fine grid.
+    """Make D continuous at `options.d_looks` looks (see `options.d_method`).
 
     Parameters
     ----------
@@ -186,7 +426,7 @@ def unwrap_d_coarse(
     coarse = coarse_grid(fine, looks)
     donor = io.load_gdal(prepared["donor"]) == 1
     inside = io.load_gdal(prepared["inside"]) == 1
-    ifg, cor, sim, _, coarse_inside = reduce_pair_d(
+    ifg, cor, sim, coarse_donor, coarse_inside = reduce_pair_d(
         io.load_gdal(prepared["D_ifg"]),
         donor,
         io.load_gdal(prepared["D_cor"]),
@@ -209,6 +449,42 @@ def unwrap_d_coarse(
         )
         return path
 
+    coarse_phase = None
+    if options.d_method == "wrapped":
+        coarse_phase = filter_wrapped(
+            ifg, coarse_donor, coarse_inside, options.d_wrapped_sigma_px
+        )
+        path = "wrapped"
+    elif options.d_method == "auto":
+        coarse_phase, path = auto_wrapped(
+            ifg,
+            coarse_donor,
+            coarse_inside,
+            options.d_wrapped_sigma_px,
+            options.d_wrapped_max_cycles,
+            min_steps=options.d_wrapped_min_step_pixels,
+        )
+        if path != "wrapped":
+            logger.info("%s: wrapped D not safe, using %s", folder.parent.name, path)
+    else:
+        path = "unwrap"
+    (folder.parent / "D_path.txt").write_text(path + "\n")
+    if coarse_phase is not None and not options.d_wrapped_smooth:
+        coarse_phase = unwrap_about(ifg, coarse_donor, coarse_phase)
+    if coarse_phase is not None:
+        write(folder / "D_coarse.wrapped.tif", coarse_phase, coarse, np.nan)
+        return _write_fine(
+            coarse_phase,
+            coarse_inside,
+            coarse,
+            fine,
+            donor,
+            inside,
+            prepared,
+            folder,
+            write,
+        )
+
     coarse_unw_path, _ = unwrap(
         ifg_filename=write(folder / "D_coarse_ifg.tif", ifg, coarse, 0),
         corr_filename=write(folder / "D_coarse_cor.tif", cor, coarse, None),
@@ -227,12 +503,32 @@ def unwrap_d_coarse(
         scratchdir=folder / "scratch",
         delete_scratch=not options.keep_intermediates,
     )
-    fine_unw = upsample_unwrapped(
+    return _write_fine(
         io.load_gdal(coarse_unw_path, masked=True).astype(np.float32).filled(np.nan),
         coarse_inside,
         coarse,
         fine,
+        donor,
+        inside,
+        prepared,
+        folder,
+        write,
     )
+
+
+def _write_fine(
+    coarse_phase: np.ndarray,
+    coarse_inside: np.ndarray,
+    coarse: Grid,
+    fine: Grid,
+    donor: np.ndarray,
+    inside: np.ndarray,
+    prepared: dict[str, Path],
+    folder: Path,
+    write: Callable,
+) -> Path:
+    """Upsample the coarse D, restrict the donors to it, and write D.unw.tif."""
+    fine_unw = upsample_unwrapped(coarse_phase, coarse_inside, coarse, fine)
     finite = np.isfinite(fine_unw)
     write(prepared["donor"], (donor & finite).astype(np.uint8), fine, None)
     return write(

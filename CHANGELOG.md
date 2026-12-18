@@ -12,6 +12,17 @@
 - `main_diff` unwraps A*conj(B) on a grid `ionosphere_options.d_looks` times coarser
   than the B grid (default 10), which stops most gross cycle errors. Set it to 1 for
   native unwrapping.
+- `ionosphere_options.d_method` (default `auto`) filters the coarse A*conj(B) wrapped
+  and checks the result; if the check fails it removes a planar ramp and checks
+  again, and if that fails it unwraps. Each pair records the path it took in
+  `D_path.txt`. Set it to `unwrap` for the previous result.
+- The wrapped and auto D paths keep each coarse donor's own phase, unwrapped about
+  the Gaussian-filtered D, instead of the filtered D. The filter still decides the
+  path and the cycle. Set `ionosphere_options.d_wrapped_smooth` to true for the
+  filtered D.
+- The wrapped D filter, its coherence and its donor-density test pad the coarse grid
+  with no-data instead of mirroring it, so pixels at the grid edge are no longer
+  filled from reflected copies of themselves.
 - `main_diff` runs in forward mode on the common real-date pairs of A and B, with B
   phase-linked only on the real acquisitions.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and
@@ -19,6 +30,14 @@
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.
+- `filtering.robust_detrend` (default on) fits a quadratic surface to the robust
+  filter's sources, removes it before background clipping and smoothing, and adds it
+  back. It changes the `robust` screen only near the footprint edges and in the
+  near-range band. Set it to false for the previous result.
+- `ionosphere_options.mask_epoch_outage` (default on) removes from an acquisition's
+  `main_diff` donors, in both bands, the areas where the pairs that contain it
+  decorrelate while the pairs that span it do not. Set it to false for the previous
+  donors.
 
 **Fixed**
 

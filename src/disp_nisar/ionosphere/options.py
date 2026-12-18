@@ -110,6 +110,13 @@ class IonosphereFilterOptions(YamlModel):
         gt=0,
         description="Robust method: block size of the coarse background, in meters",
     )
+    robust_detrend: bool = Field(
+        True,
+        description=(
+            "Robust method: remove a quadratic surface fitted to the sources before"
+            " background clipping and smoothing, and add it back after"
+        ),
+    )
     robust_island_sigma: float | None = Field(
         None,
         gt=0,
@@ -226,6 +233,33 @@ class IonosphereOptions(YamlModel):
             " so neither band is unwrapped across water. Needs a land mask"
         ),
     )
+    mask_epoch_outage: bool = Field(
+        True,
+        description=(
+            "Remove from an acquisition's donors, in both bands, the areas where the"
+            " pairs that contain it decorrelate while the pairs that span it do not"
+        ),
+    )
+    epoch_outage_sigma_m: float = Field(
+        2000.0,
+        gt=0,
+        description="Smoothing of pair correlations for the outage test, in meters",
+    )
+    epoch_outage_min_correlation: float = Field(
+        0.6,
+        gt=0,
+        le=1,
+        description="Smallest median correlation of the spanning pairs to look at",
+    )
+    epoch_outage_ratio: float = Field(
+        0.5,
+        gt=0,
+        lt=1,
+        description=(
+            "An area is out when the acquisition's pairs fall below this fraction of"
+            " the spanning pairs' median correlation"
+        ),
+    )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)
     nlooks: float = Field(
         5.0,
@@ -243,6 +277,51 @@ class IonosphereOptions(YamlModel):
             "Unwrap the A*conj(B) phase on a grid this many times coarser than the B"
             " grid, then upsample. Guards against gross cycle errors at a small cost"
             " where native unwrapping does not fail. 1 unwraps it natively"
+        ),
+    )
+    d_method: Literal["auto", "wrapped", "unwrap"] = Field(
+        "auto",
+        description=(
+            "How the coarse A*conj(B) phase is made continuous. wrapped: no"
+            " unwrapping; a normalized Gaussian of the donor phasors"
+            " (d_wrapped_sigma_px), read about their circular mean. auto: wrapped"
+            " when its result stays within d_wrapped_max_cycles of that mean and"
+            " has no wrap; else wrapped with a planar ramp removed; else unwrap."
+            " unwrap: the configured unwrapper"
+        ),
+    )
+    d_wrapped_max_cycles: float = Field(
+        0.35,
+        gt=0,
+        lt=0.5,
+        description=(
+            "For d_method='auto': largest departure of the filtered D from its"
+            " circular mean (99.5th percentile of donors), in cycles"
+        ),
+    )
+    d_wrapped_min_step_pixels: int = Field(
+        10,
+        ge=1,
+        description=(
+            "auto: neighbor steps over a quarter cycle, among coherent pixels, that"
+            " mark a wrap and send the pair to unwrapping"
+        ),
+    )
+    d_wrapped_sigma_px: float = Field(
+        2.0,
+        gt=0,
+        le=50,
+        description=(
+            "Gaussian sigma, in coarse D pixels, of the filtered D that the wrapped"
+            " and auto paths test and centre on"
+        ),
+    )
+    d_wrapped_smooth: bool = Field(
+        False,
+        description=(
+            "Wrapped and auto paths: keep the Gaussian-filtered D. When false, each"
+            " donor keeps its own phase, unwrapped about the filtered D, and"
+            " non-donor pixels are left for the upsampling to fill"
         ),
     )
     d_looks_min_fraction: float = Field(
