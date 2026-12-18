@@ -188,6 +188,7 @@ def _run_workflow(
     gslcs=("g_20260101.h5", "g_20260113.h5"),
     products=None,
     geometry_files=("incidence.tif", "los_east.tif", "los_north.tif"),
+    forward=False,
 ):
     cfg = SimpleNamespace(
         cslc_file_list=[Path(g) for g in gslcs],
@@ -210,6 +211,7 @@ def _run_workflow(
         seen.outputs_b,
         [Path("out/20260101_20260113.tif")] if products is None else products,
         IonosphereOptions(method="main_diff"),
+        forward=forward,
     )
 
 
@@ -245,6 +247,27 @@ def test_main_diff_workflow_passes_the_incidence_layer(main_diff_run):
 def test_main_diff_workflow_runs_without_geometry(main_diff_run):
     _run_workflow(main_diff_run, geometry_files=())
     assert main_diff_run.estimation["incidence_file"] is None
+
+
+def test_historical_workflow_requires_identical_networks(main_diff_run):
+    _run_workflow(main_diff_run)
+    assert main_diff_run.estimation["strict_network"] is True
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"forward": True},
+        {"gslcs": ("compressed_20251201.h5", "g_20260101.h5", "g_20260113.h5")},
+    ],
+)
+def test_forward_workflow_uses_the_common_network(main_diff_run, kwargs):
+    _run_workflow(main_diff_run, **kwargs)
+    assert main_diff_run.estimation["strict_network"] is False
+    assert [d.strftime("%Y%m%d") for d in main_diff_run.estimation["gslc_by_date"]] == [
+        "20260101",
+        "20260113",
+    ]
 
 
 def test_main_diff_workflow_without_products_does_nothing(main_diff_run):

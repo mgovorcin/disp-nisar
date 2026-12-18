@@ -292,6 +292,8 @@ def run(
             out_paths_freqB_pl,
             out_paths.timeseries_paths,
             main_diff_options,
+            forward=pge_runconfig.primary_executable.product_type
+            == "DISP_NISAR_FORWARD",
         )
     elif not pge_runconfig.dynamic_ancillary_file_group.gunw_files:
         from disp_nisar.ionosphere import (
@@ -654,11 +656,14 @@ def _run_main_diff_workflow(
     out_b: OutputPaths,
     product_paths: list[Path],
     options: IonosphereOptions,
+    forward: bool = False,
 ) -> list[Path]:
     """Estimate A/(A-B) corrections from the stitched IFGs of both frequencies.
 
     `cfg_b` and `out_b` are the frequencyB workflow and its outputs, which already
     ran phase linking and stitching (the unwrapping is done per pair here).
+    A forward run, or one with compressed SLCs, uses the pairs of real acquisitions
+    that both frequencies share; other runs require identical networks.
     """
     from disp_nisar.ionosphere.gslc import get_center_frequencies
     from disp_nisar.ionosphere.main_diff import BandInputs, run_main_diff_estimation
@@ -675,7 +680,11 @@ def _run_main_diff_workflow(
         )
     gslc_by_date = {}
     frequencies = None
+    has_compressed = False
     for path in cfg.cslc_file_list:
+        if "compressed" in Path(path).name.lower():
+            has_compressed = True
+            continue
         date = get_dates(path)[0].replace(hour=0, minute=0, second=0, microsecond=0)
         if date in gslc_by_date:
             raise ValueError(f"Duplicate GSLC acquisition: {date}")
@@ -713,6 +722,7 @@ def _run_main_diff_workflow(
             if cfg.correction_options.geometry_files
             else None
         ),
+        strict_network=not (has_compressed or forward),
     )
     # _prune_block_dirs(cfg_b.work_directory)
     return result
