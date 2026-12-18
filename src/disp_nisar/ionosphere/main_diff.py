@@ -31,7 +31,7 @@ from ._main_diff_io import (
     read_window,
     windows,
 )
-from .gslc_mask import prepare_gslc_mask_cache
+from .gslc_mask import prepare_gslc_mask_caches
 from .inversion import build_design_matrix, invert_common_phase_block
 from .mask import apply_similarity_mask_and_fill
 from .options import IonosphereOptions
@@ -849,24 +849,20 @@ def _run_locked(
         ).is_file()
         for pair, final in zip(output_pairs, final_paths, strict=True)
     )
-    cached_masks = (
-        {
-            (d, b): prepare_gslc_mask_cache(
-                Path(gslc_by_date[d]),
-                b,
-                grids[b],
-                out_dir / "masks",
-                options.mask_reduction,
-                options.block_size,
-                options.mask_work_mb,
+    cached_masks = {}
+    for b in ("A", "B") if need_masks else ():
+        cached_masks.update(
+            prepare_gslc_mask_caches(
+                {(d, b): (Path(gslc_by_date[d]), b) for d in dates},
+                options.n_workers,
+                grid=grids[b],
+                cache=out_dir / "masks",
+                mode=options.mask_reduction,
+                tile_size=options.block_size,
+                work_mb=options.mask_work_mb,
                 resume=options.resume,
             )
-            for d in dates
-            for b in ("A", "B")
-        }
-        if need_masks
-        else {}
-    )
+        )
     tasks = []
     for pair in [] if inversion_ready else pairs:
         name = "_".join(d.strftime("%Y%m%d") for d in pair)

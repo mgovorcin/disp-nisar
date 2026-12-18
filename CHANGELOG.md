@@ -25,3 +25,6 @@
   robust smoothing's sources, removes it before background clipping and smoothing, and
   adds it back. It changes the screen only near the footprint edges and in the
   near-range band. Set it to false for the previous result.
+- `main_diff` builds the GSLC mask caches from direct chunk reads, inflating each
+  distinct chunk once, and builds them for all dates in `n_workers` processes. The masks
+  are byte-identical; on 28 dates one date drops from 346 s to 32 s.
