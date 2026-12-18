@@ -31,7 +31,8 @@
   `ionosphere_options.filtering.method: robust` with a 2 km kernel, so a `main_diff`
   run uses the detrend, background clip, noise weights and 8 km near-range cut.
   They also set `ionosphere_options.mask_water: true`, which keeps water out of the
-  `main_diff` unwrapping footprint. `main_side` does not read these settings.
+  `main_diff` unwrapping footprint, and `ionosphere_options.n_workers: 8`.
+  `main_side` does not read these settings.
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.
