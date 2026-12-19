@@ -263,7 +263,8 @@ def create_output_product(
         disp_arr = unw_arr
 
     # Apply ionospheric correction (in meters) before the short-wavelength filter
-    iono_arr = corrections.get("ionosphere") if corrections else None
+    iono_options = algorithm_parameters.ionosphere_options
+    iono_arr = _ionosphere_to_apply(corrections, iono_options)
     if iono_arr is not None:
         iono_arr = np.asarray(iono_arr, dtype=np.float32)
         if reference_point is not None:
@@ -583,6 +584,24 @@ def create_output_product(
     subprocess.run(["h5repack", output_name, tmpfile])
     Path(output_name).unlink()
     tmpfile.rename(output_name)
+
+
+def _ionosphere_to_apply(
+    corrections: Optional[dict[str, ArrayLike]], options
+) -> Optional[ArrayLike]:
+    """Return the ionosphere estimate to subtract from the displacement, or None.
+
+    With ``options.apply_correction`` False the estimate is not subtracted; it
+    stays in ``corrections`` and is still written to the corrections group.
+    """
+    iono = corrections.get("ionosphere") if corrections else None
+    if iono is not None and not options.apply_correction:
+        logger.info(
+            "ionosphere_options.apply_correction is False: the ionosphere estimate"
+            " is written to the corrections group but not subtracted"
+        )
+        return None
+    return iono
 
 
 def _create_corrections_group(

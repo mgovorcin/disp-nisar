@@ -1034,3 +1034,26 @@ def test_compressed_slc_mask_is_made_from_its_own_data(tmp_path, monkeypatch):
     np.testing.assert_array_equal(np.isfinite(hh), expected)
     # The validity mask is not read from the GSLCs any more (only the QFSP one is)
     assert "validity" not in readers
+
+
+def test_ionosphere_is_subtracted_by_default():
+    iono = np.ones((2, 2), dtype=np.float32)
+    got = product._ionosphere_to_apply({"ionosphere": iono}, IonosphereOptions())
+    assert got is iono
+
+
+def test_ionosphere_kept_but_not_subtracted_when_apply_correction_is_false():
+    """The estimate stays in `corrections` (written to the corrections group) but is
+    not subtracted: for runs where it is noisier than the displacement (Baldhill,
+    a winter NISAR stack, 2026-12-19)."""
+    iono = np.ones((2, 2), dtype=np.float32)
+    corrections = {"ionosphere": iono}
+    got = product._ionosphere_to_apply(
+        corrections, IonosphereOptions(apply_correction=False)
+    )
+    assert got is None and corrections["ionosphere"] is iono
+
+
+def test_no_ionosphere_means_nothing_to_apply():
+    assert product._ionosphere_to_apply(None, IonosphereOptions()) is None
+    assert product._ionosphere_to_apply({}, IonosphereOptions()) is None

@@ -1,4 +1,5 @@
 {
+  "apply_correction": true,
   "block_size": 256,
   "correlation_threshold": 0.2,
   "filtering": {
