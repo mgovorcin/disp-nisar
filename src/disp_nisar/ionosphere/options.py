@@ -156,6 +156,13 @@ class IonosphereOptions(YamlModel):
         ),
     )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)
+    apply_correction: bool = Field(
+        True,
+        description=(
+            "Subtract the estimate from the displacement. False still estimates it"
+            " and writes it to corrections/ionospheric_delay"
+        ),
+    )
     nlooks: float = Field(
         5.0,
         gt=0,
