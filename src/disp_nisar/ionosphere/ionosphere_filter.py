@@ -345,7 +345,7 @@ def filter_cache_signature(raw_path: Path, options: IonosphereOptions) -> str:
     source = Path(raw_path).resolve()
     stat = source.stat()
     record = {
-        "version": "selectable-filter-v1",
+        "version": "selectable-filter-v2",
         "raw": str(source),
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,

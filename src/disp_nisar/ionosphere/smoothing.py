@@ -217,22 +217,55 @@ def noise_weights(noise: np.ndarray, cap: float = 50.0) -> np.ndarray:
 
 
 def near_range_band(
-    footprint: np.ndarray, incidence: np.ndarray, pixel_m: float, km: float
+    footprint: np.ndarray,
+    incidence: np.ndarray,
+    pixel_m: float,
+    km: float,
+    swath: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return the footprint within `km` of its near-range edge.
+    """Return the footprint within `km` of the swath's near-range edge.
 
-    The edge is the footprint boundary at the lowest decile of incidence, so the
-    along-track frame ends are not excluded.
+    Distance is measured in incidence angle from the smallest angle in the
+    swath and converted to ground distance with the median incidence gradient
+    in the swath's lowest incidence decile.
+
+    Parameters
+    ----------
+    footprint : np.ndarray
+        Pixels with a screen.
+    incidence : np.ndarray
+        Incidence angle, in degrees, on the same grid.
+    pixel_m : float
+        Pixel spacing, in meters.
+    km : float
+        Band width, in kilometers.
+    swath : np.ndarray, optional
+        Acquisition footprint, water included. If None, the filled `footprint`
+        is used.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean band, inside the filled `footprint`.
+
     """
     filled = ndimage.binary_fill_holes(footprint)
+    extent = filled if swath is None else (swath | filled)
     angle = np.where(np.isfinite(incidence) & (incidence > 0), incidence, np.nan)
-    boundary = filled & ~ndimage.binary_erosion(filled, border_value=0)
-    with np.errstate(invalid="ignore"):
-        near_edge = boundary & (angle <= np.nanquantile(angle[filled], 0.1))
-    if not near_edge.any():
+    inside = extent & np.isfinite(angle)
+    if not inside.any():
         return np.zeros_like(filled)
-    distance_km = ndimage.distance_transform_edt(~near_edge) * pixel_m / 1000.0
-    return filled & (distance_km < km)
+    edge = angle[inside].min()
+    rows, cols = np.gradient(np.where(inside, angle, np.nan))
+    per_km = np.hypot(rows, cols) * 1000.0 / pixel_m
+    near = inside & (angle <= np.quantile(angle[inside], 0.1)) & np.isfinite(per_km)
+    if not near.any():
+        return np.zeros_like(filled)
+    degrees_per_km = float(np.median(per_km[near]))
+    if not degrees_per_km > 0:
+        return np.zeros_like(filled)
+    with np.errstate(invalid="ignore"):
+        return filled & (angle - edge < km * degrees_per_km)
 
 
 def smooth_screen(
