@@ -260,6 +260,13 @@ class IonosphereOptions(YamlModel):
             " the spanning pairs' median correlation"
         ),
     )
+    compressed_pairs: bool = Field(
+        False,
+        description=(
+            "Forward mode or compressed SLCs: also use the pairs with a compressed SLC"
+            " epoch, whose masks are the intersection of the real acquisitions' masks"
+        ),
+    )
     filtering: IonosphereFilterOptions = Field(default_factory=IonosphereFilterOptions)
     nlooks: float = Field(
         5.0,

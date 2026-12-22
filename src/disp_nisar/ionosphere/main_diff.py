@@ -42,7 +42,12 @@ from ._main_diff_io import (
     read_window,
 )
 from .dlooks import coarse_grid, unwrap_d_coarse
-from .gslc_mask import apply_land_mask, prepare_gslc_mask_cache, read_land_mask
+from .gslc_mask import (
+    apply_land_mask,
+    intersect_masks,
+    prepare_gslc_mask_cache,
+    read_land_mask,
+)
 from .inversion import build_design_matrix, invert_common_phase_block
 from .ionosphere_filter import (
     apply_ionosphere_filter,
@@ -1147,7 +1152,7 @@ def run_main_diff_estimation(
         Incidence-angle raster. The robust filter needs it to find near range.
     strict_network : bool
         Require identical A and B networks. Forward runs turn this off to use the
-        common real-date pairs, since A carries compressed SLCs and B does not.
+        common real-date pairs, or with options.compressed_pairs all common pairs.
     land_mask_file : Path, optional
         Land mask (0 = water) on any grid. Required by options.mask_water.
 
@@ -1676,7 +1681,7 @@ def _run_locked(
     incidence_file : Path or None
         Incidence-angle raster used by the robust filter.
     strict_network : bool
-        Require identical A and B networks, rather than their common real-date pairs.
+        Require identical A and B networks, rather than their common pairs.
     land_mask_file : Path or None
         Land mask applied to the cached masks of both bands, if given.
 
@@ -1723,15 +1728,25 @@ def _run_locked(
         maps["ifg_A"],
         maps["ifg_B"],
         # A strict run reports a pair's missing GSLC instead of dropping the pair.
-        {d for pair in maps["ifg_A"] for d in pair} if strict_network else gslc_by_date,
+        (
+            {d for pair in maps["ifg_A"] for d in pair}
+            if strict_network or options.compressed_pairs
+            else gslc_by_date
+        ),
         output_pairs,
         strict=strict_network,
     )
     pairs = selection.pairs
     logger.info("Two-band network: %s", selection.summary)
     dates = sorted({d for pair in pairs for d in pair})
-    if missing := set(dates) - set(gslc_by_date):
-        raise ValueError(f"Missing raw GSLC masks for acquisitions: {missing}")
+    compressed = sorted(set(dates) - set(gslc_by_date))
+    if compressed and (strict_network or not options.compressed_pairs):
+        raise ValueError(f"Missing raw GSLC masks for acquisitions: {set(compressed)}")
+    if compressed:
+        logger.info(
+            "Compressed epochs %s take the intersection of the real masks",
+            [d.strftime("%Y%m%d") for d in compressed],
+        )
     grids = {b: Grid.from_file(maps[f"ifg_{b}"][pairs[0]]) for b in ("A", "B")}
     target = grids["B"]
     check_reduction(grids["A"], target)
@@ -1792,11 +1807,24 @@ def _run_locked(
                 resume=options.resume,
             )
             for d in dates
+            if d not in compressed
             for b in ("A", "B")
         }
         if need_masks
         else {}
     )
+    if cached_masks and compressed:
+        real = [d for d in dates if d not in compressed]
+        for d in compressed:
+            for b in ("A", "B"):
+                cached_masks[d, b] = intersect_masks(
+                    [cached_masks[r, b] for r in real],
+                    {
+                        k: out_dir / "masks" / f"{d:%Y%m%d}_{b}_{k}_compressed.tif"
+                        for k in ("valid", "inside")
+                    },
+                    options.resume,
+                )
     if cached_masks and land_mask_file is not None:
         land = {b: read_land_mask(Path(land_mask_file), grids[b]) for b in ("A", "B")}
         cached_masks = {

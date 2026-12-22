@@ -8,6 +8,7 @@ from rasterio.crs import CRS
 from disp_nisar.ionosphere._main_diff_io import Grid
 from disp_nisar.ionosphere.gslc_mask import (
     apply_land_mask,
+    intersect_masks,
     prepare_gslc_mask_cache,
     read_land_mask,
     reduce_gslc_mask,
@@ -191,3 +192,35 @@ def test_apply_land_mask_takes_a_suffix_and_only_the_kinds_given(tmp_path, codes
     assert out["valid"].name == "20260101_A_valid_outage.tif"
     with rasterio.open(out["valid"]) as ds:
         assert not ds.read(1)[5:10, 5:10].any()
+
+
+def test_intersect_masks_keeps_pixels_valid_in_every_input(tmp_path):
+    profile = dict(
+        driver="GTiff", height=2, width=2, count=1, dtype="uint8", crs=CRS_,
+        transform=Affine(40, 0, 500000, 0, -40, 3800000),
+    )
+    inputs = []
+    for i, values in enumerate(([[1, 1], [0, 1]], [[1, 0], [1, 1]])):
+        paths = {}
+        for kind in ("valid", "inside"):
+            path = tmp_path / f"{i}_{kind}.tif"
+            with rasterio.open(path, "w", **profile) as dst:
+                dst.write(np.array(values, np.uint8), 1)
+            paths[kind] = path
+        inputs.append(paths)
+    outputs = {k: tmp_path / "out" / f"{k}.tif" for k in ("valid", "inside")}
+
+    assert intersect_masks(inputs, outputs) == outputs
+
+    for path in outputs.values():
+        with rasterio.open(path) as src:
+            np.testing.assert_array_equal(src.read(1), [[1, 0], [0, 1]])
+
+
+def test_intersect_masks_reuses_outputs_and_needs_inputs(tmp_path):
+    output = tmp_path / "valid.tif"
+    output.write_bytes(b"kept")
+    assert intersect_masks([{"valid": tmp_path / "missing.tif"}], {"valid": output})
+    assert output.read_bytes() == b"kept"
+    with pytest.raises(ValueError, match="No masks"):
+        intersect_masks([], {"valid": output})

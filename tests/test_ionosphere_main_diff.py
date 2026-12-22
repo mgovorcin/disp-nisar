@@ -606,6 +606,47 @@ def test_historical_run_rejects_a_compressed_pair(stack, unwrap_calls):
     assert not unwrap_calls
 
 
+def _compress_first_epoch(stack):
+    """Make the first epoch a compressed SLC: no raw GSLC, pairs in both bands."""
+    stack["gslc_by_date"].pop(datetime.strptime(DATES[0], "%Y%m%d"))
+
+
+def test_compressed_pairs_match_the_historical_correction(stack, unwrap_calls):
+    historical = [
+        _read(p) for p in run_main_diff_estimation(**stack, options=_options())
+    ]
+    count = len(unwrap_calls)
+    _compress_first_epoch(stack)
+
+    forward = run_main_diff_estimation(
+        **stack,
+        options=_options(resume=False, compressed_pairs=True),
+        strict_network=False,
+    )
+
+    assert len(unwrap_calls) == 2 * count
+    for path, expected in zip(forward, historical, strict=True):
+        np.testing.assert_array_equal(_read(path), expected)
+    masks = stack["out_dir"] / "masks"
+    for b in ("A", "B"):
+        for kind in ("valid", "inside"):
+            assert (masks / f"{DATES[0]}_{b}_{kind}_compressed.tif").is_file()
+
+
+def test_compressed_epoch_is_dropped_without_the_option(stack, unwrap_calls):
+    _compress_first_epoch(stack)
+    with pytest.raises(ValueError, match="absent from the network"):
+        run_main_diff_estimation(**stack, options=_options(), strict_network=False)
+    assert not unwrap_calls
+
+
+def test_strict_run_reports_a_compressed_epoch(stack, unwrap_calls):
+    _compress_first_epoch(stack)
+    with pytest.raises(ValueError, match="Missing raw GSLC masks"):
+        run_main_diff_estimation(**stack, options=_options(compressed_pairs=True))
+    assert not unwrap_calls
+
+
 def test_bands_must_have_a_correlation_per_ifg(stack, unwrap_calls):
     band_b = stack["band_b"]
     stack["band_b"] = BandInputs(

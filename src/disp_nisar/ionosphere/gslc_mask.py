@@ -233,3 +233,46 @@ def apply_land_mask(
             dst.write(np.where(land, data, 0).astype(data.dtype), 1)
         temporary.replace(output)
     return outputs
+
+
+def intersect_masks(
+    masks: list[dict[str, Path]],
+    outputs: dict[str, Path],
+    resume: bool = True,
+) -> dict[str, Path]:
+    """Write the pixelwise AND of cached masks of one band, kind by kind.
+
+    Parameters
+    ----------
+    masks : list[dict[str, Path]]
+        Cached masks of several dates of one band, by kind.
+    outputs : dict[str, Path]
+        Output path of each kind.
+    resume : bool
+        Reuse existing outputs.
+
+    Returns
+    -------
+    dict[str, Path]
+        `outputs`.
+
+    """
+    if not masks:
+        raise ValueError("No masks to intersect")
+    for kind, output in outputs.items():
+        if resume and output.is_file():
+            continue
+        combined = None
+        for paths in masks:
+            with rasterio.open(paths[kind]) as src:
+                profile = src.profile
+                data = src.read(1).astype(bool)
+            if combined is not None and data.shape != combined.shape:
+                raise ValueError(f"{paths[kind].name}: shape differs from the others")
+            combined = data if combined is None else combined & data
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_name(f"{output.stem}.partial.tif")
+        with rasterio.open(temporary, "w", **profile) as dst:
+            dst.write(combined.astype("uint8"), 1)
+        temporary.replace(output)
+    return outputs

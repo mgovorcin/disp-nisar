@@ -33,7 +33,7 @@ class PairSelection:
     def summary(self) -> str:
         """One log line with the kept and dropped pair counts."""
         return (
-            f"{len(self.pairs)} common real-date pairs; dropped"
+            f"{len(self.pairs)} common pairs kept; dropped"
             f" {len(self.dropped_a_only)} A-only, {len(self.dropped_b_only)} B-only,"
             f" {len(self.dropped_compressed)} with a compressed epoch"
         )
