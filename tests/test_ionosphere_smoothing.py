@@ -150,6 +150,28 @@ def test_near_range_band_covers_the_near_edge_only():
     assert not band[:, 110:].any()
 
 
+def test_near_range_band_follows_the_swath_not_the_coast():
+    rows, cols, swath, incidence = _near_range()
+    swath &= (rows > 10) & (rows < 190)
+    land = swath & ~((rows < 100) & (cols < 120))
+    band = near_range_band(land, incidence, pixel_m=100.0, km=6.0, swath=swath)
+    # The bay's shore and the frame's end are 10 km or more from the swath edge
+    assert not band[:100, 120:].any()
+    assert not band[11:20, 80:].any()
+    assert band[100:189, 21:80].all()
+    assert not (band & ~land).any()
+
+
+def test_near_range_band_without_a_swath_uses_the_footprint():
+    _, _, footprint, incidence = _near_range()
+    with_swath = near_range_band(
+        footprint, incidence, pixel_m=100.0, km=6.0, swath=footprint
+    )
+    np.testing.assert_array_equal(
+        near_range_band(footprint, incidence, pixel_m=100.0, km=6.0), with_swath
+    )
+
+
 def test_near_range_band_is_filled_from_the_interior():
     rows, _, footprint, incidence = _near_range()
     band = near_range_band(footprint, incidence, pixel_m=100.0, km=6.0)

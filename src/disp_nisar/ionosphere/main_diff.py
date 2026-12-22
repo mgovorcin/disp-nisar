@@ -1365,6 +1365,26 @@ def _write_filter_layer(
     temporary.replace(path)
 
 
+def _read_swath(masks: Sequence[Path], grid: Grid) -> np.ndarray:
+    """Return the union of inside masks on `grid`."""
+    swath = np.zeros((grid.height, grid.width), dtype=bool)
+    for mask in masks:
+        with rasterio.open(mask) as mask_ds:
+            with WarpedVRT(
+                mask_ds,
+                crs=grid.crs,
+                transform=grid.transform,
+                width=grid.width,
+                height=grid.height,
+                resampling=Resampling.average,
+                src_nodata=255,
+                nodata=255,
+                dtype="float32",
+            ) as mask_vrt:
+                swath |= mask_vrt.read(1, masked=True).filled(0) > 0
+    return swath
+
+
 def _prepare_robust_layers(
     raw_paths: Sequence[Path],
     grid: Grid,
@@ -1372,6 +1392,7 @@ def _prepare_robust_layers(
     incidence_file: Path | None,
     pixel_m: float,
     options: IonosphereOptions,
+    swath_masks: Sequence[Path] = (),
 ) -> dict[str, Path]:
     """Build what the robust filter needs from the whole stack.
 
@@ -1389,6 +1410,9 @@ def _prepare_robust_layers(
         B-grid column spacing, in meters.
     options : IonosphereOptions
         Filter settings.
+    swath_masks : Sequence[Path]
+        GSLC inside masks before land masking, whose union is the swath that
+        locates the near-range edge. If empty, the screens' footprint is used.
 
     Returns
     -------
@@ -1439,7 +1463,8 @@ def _prepare_robust_layers(
                     dst_nodata=np.nan,
                     resampling=Resampling.average,
                 )
-            band = near_range_band(footprint, incidence, pixel_m, km)
+            swath = _read_swath(swath_masks, grid) if swath_masks else None
+            band = near_range_band(footprint, incidence, pixel_m, km, swath)
             logger.info(
                 "Near-range band of %.1f km covers %.1f %% of the footprint",
                 km,
@@ -1839,6 +1864,9 @@ def _run_locked(
         if need_masks
         else {}
     )
+    swath_masks = (
+        [cached_masks[d, "A"]["inside"] for d in dates] if cached_masks else []
+    )
     if cached_masks and land_mask_file is not None:
         land = {b: read_land_mask(Path(land_mask_file), grids[b]) for b in ("A", "B")}
         cached_masks = {
@@ -1916,7 +1944,13 @@ def _run_locked(
         for raw, final in zip(intermediate, final_paths, strict=True)
     ):
         robust_layers = _prepare_robust_layers(
-            intermediate, target, timeseries_dir, incidence_file, dx_m, options
+            intermediate,
+            target,
+            timeseries_dir,
+            incidence_file,
+            dx_m,
+            options,
+            swath_masks,
         )
 
     outputs = []

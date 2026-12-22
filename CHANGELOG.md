@@ -23,6 +23,10 @@
 - `filtering.method: robust` smooths the `main_diff` screen with background clipping,
   empirical noise weights, a support floor and an 8 km near-range exclusion. The
   default filter is unchanged.
+- The robust filter's near-range exclusion is measured in incidence angle from the
+  swath's near-range edge, with the swath taken from the GSLC masks before land
+  masking. Coasts and frame ends no longer widen it. Earlier filtered outputs are
+  regenerated on resume.
 - `filtering.robust_detrend` (default on) fits a quadratic surface to the robust
   filter's sources, removes it before background clipping and smoothing, and adds it
   back. It changes the `robust` screen only near the footprint edges and in the

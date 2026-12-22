@@ -341,6 +341,27 @@ def test_robust_filter_returns_the_known_ionosphere(stack, unwrap_calls, tmp_pat
     assert not band[45, 12:].any()
 
 
+def test_near_range_band_is_measured_from_the_swath_over_water(
+    stack, unwrap_calls, tmp_path
+):
+    land = np.ones(SHAPE_A, np.uint8)
+    land[:, :40] = 0
+    outputs = run_main_diff_estimation(
+        **stack,
+        options=_robust_options(robust_near_range_exclude_km=0.4).model_copy(
+            update={"mask_water": True}
+        ),
+        incidence_file=_write_incidence(tmp_path),
+        land_mask_file=_write(tmp_path / "land.tif", land, TRANSFORM_A),
+    )
+
+    assert len(unwrap_calls) == 2 * len(PAIRS)
+    band = _read(stack["out_dir"] / "timeseries" / "near_range_band.tif")
+    # The swath edge is under water; the shore at 1.2 km lies outside the band
+    assert not band[45, 30:].any()
+    assert np.isfinite(_read(outputs[1])[45, 45:60]).all()
+
+
 def test_robust_filter_runs_without_an_incidence_layer(stack, unwrap_calls):
     assert not unwrap_calls
     outputs = run_main_diff_estimation(**stack, options=_robust_options())
