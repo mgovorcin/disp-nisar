@@ -1,5 +1,6 @@
 {
   "block_size": 256,
+  "compressed_pairs": false,
   "correlation_threshold": 0.2,
   "d_looks": 10,
   "d_looks_min_fraction": 0.1,

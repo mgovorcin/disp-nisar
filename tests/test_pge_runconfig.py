@@ -619,6 +619,7 @@ def test_shipped_parameters_select_the_main_diff_recipe(name):
     assert options.method == "main_side"
     assert options.mask_water is True
     assert options.n_workers == 8
+    assert options.compressed_pairs is (name == "forward")
     assert options.filtering.method == "robust"
     assert options.filtering.sigma_m == (2000.0, 2000.0)
     assert options.filtering.robust_near_range_exclude_km == 8.0
