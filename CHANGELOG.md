@@ -44,6 +44,11 @@
   `main_diff` donors, in both bands, the areas where the pairs that contain it
   decorrelate while the pairs that span it do not. Set it to false for the previous
   donors.
+- `filtering.band_gain` (default off) scales each 0.5-10 km band of a date's
+  `main_diff` correction by the share of it found in the same date's displacement
+  (regression slope, clipped to 0-1), so bands the displacement does not show are
+  not added to it. The correction above 10 km is unchanged. The gains are stored in
+  the correction's `ionosphere_band_gains` tag.
 
 **Fixed**
 

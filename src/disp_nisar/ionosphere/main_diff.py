@@ -1443,6 +1443,7 @@ def _filter_and_export(
     f_A: float,
     reference_a: tuple[int, int],
     options: IonosphereOptions,
+    similarity: Path | None = None,
 ) -> None:
     """Filter one output pair's raw ionosphere and export it as its correction.
 
@@ -1469,6 +1470,8 @@ def _filter_and_export(
         Nominal reference row and column on the output grid.
     options : IonosphereOptions
         Filter and block settings.
+    similarity : Path, optional
+        Phase similarity on the output grid. Required by ``filtering.band_gain``.
 
     """
     name = output_path.stem.removesuffix("_iono")
@@ -1579,12 +1582,66 @@ def _filter_and_export(
             reference_a,
             options.block_size,
         )
+        if options.filtering.band_gain:
+            if similarity is None:
+                raise ValueError("filtering.band_gain requires the similarity raster")
+            _apply_band_gain(
+                temporary_output, match, similarity, reference_a, options, name
+            )
         with rasterio.open(temporary_output, "r+") as dst:
             dst.update_tags(
                 ionosphere_filter_method=options.filtering.method,
                 ionosphere_filter_signature=filter_cache_signature(src, options),
             )
         temporary_output.replace(output_path)
+
+
+def _apply_band_gain(
+    correction_path: Path,
+    displacement_path: Path,
+    similarity_path: Path,
+    reference_a: tuple[int, int],
+    options: IonosphereOptions,
+    name: str,
+) -> None:
+    """Scale the correction's bands below 10 km by their share in the displacement.
+
+    The regression uses the pixels whose phase similarity reaches
+    ``options.similarity_threshold``. The result is re-referenced to ``reference_a``
+    and written in place; the gains are stored in the ``ionosphere_band_gains`` tag.
+    """
+    from .smoothing import BAND_GAIN_SIGMAS_M, band_gain
+
+    grid = Grid.from_file(Path(correction_path))
+    for path in (displacement_path, similarity_path):
+        if Grid.from_file(Path(path)) != grid:
+            raise ValueError(f"Grid differs from the correction's grid: {path}")
+    if not grid.crs.is_projected:
+        raise ValueError("Band gain requires a projected CRS")
+    _, meters_per_unit = grid.crs.linear_units_factor
+    pixel_m = float(np.hypot(grid.transform.a, grid.transform.d)) * meters_per_unit
+    correction = io.load_gdal(correction_path, masked=True).filled(np.nan)
+    displacement = io.load_gdal(displacement_path, masked=True).filled(np.nan)
+    similarity = io.load_gdal(similarity_path, masked=True).filled(np.nan)
+    with np.errstate(invalid="ignore"):
+        valid = np.abs(similarity) >= options.similarity_threshold
+    del similarity
+    out, gains = band_gain(correction, displacement, valid, pixel_m)
+    offset = out[reference_a]
+    if np.isfinite(offset):
+        out -= offset
+    logger.info(
+        "%s: band gains %s for widths %s m",
+        name,
+        np.round(gains, 3).tolist(),
+        list(BAND_GAIN_SIGMAS_M),
+    )
+    with rasterio.open(correction_path, "r+") as dst:
+        dst.write(out.astype(np.float32), 1)
+        dst.update_tags(
+            ionosphere_band_gains=json.dumps(np.round(gains, 4).tolist()),
+            ionosphere_band_gain_sigmas_m=json.dumps(list(BAND_GAIN_SIGMAS_M)),
+        )
 
 
 def _mask_epoch_outages(
@@ -1909,6 +1966,7 @@ def _run_locked(
                 f_A,
                 reference_a,
                 options,
+                Path(band_a.similarity),
             )
         )
     if options.n_workers <= 1 or len(tasks_export) <= 1:

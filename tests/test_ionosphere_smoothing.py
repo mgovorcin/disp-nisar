@@ -7,6 +7,7 @@ from disp_nisar.ionosphere.ionosphere_filter import apply_ionosphere_filter
 from disp_nisar.ionosphere.options import IonosphereFilterOptions, IonosphereOptions
 from disp_nisar.ionosphere.smoothing import (
     background_clip,
+    band_gain,
     empirical_noise,
     flag_detached_pieces,
     near_range_band,
@@ -399,3 +400,50 @@ def test_dispatch_detrend_is_on_by_default():
     on = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=True))
     off = _filter(phase, _robust(sigma_m=(400.0, 400.0), robust_detrend=False))
     assert not np.allclose(on, off, equal_nan=True)
+
+
+def _smooth_field(shape, sigma_px, seed):
+    from scipy import ndimage
+
+    field = ndimage.gaussian_filter(np.random.default_rng(seed).normal(size=shape), sigma_px)
+    return field / field.std()
+
+
+def test_band_gain_keeps_a_correction_the_displacement_contains():
+    shape = (400, 400)
+    iono = _smooth_field(shape, 15, 0)
+    displacement = iono + 0.3 * np.random.default_rng(1).normal(size=shape)
+    valid = np.ones(shape, bool)
+
+    out, gains = band_gain(iono, displacement, valid, pixel_size_m=90.0)
+
+    assert (gains[1:] > 0.9).all()
+    assert np.abs(out - iono).std() < 0.1 * iono.std()
+
+
+def test_band_gain_drops_short_bands_the_displacement_lacks():
+    shape = (400, 400)
+    rows, cols = np.mgrid[: shape[0], : shape[1]]
+    plane = 0.01 * rows - 0.02 * cols
+    noise = _smooth_field(shape, 10, 2)
+    displacement = np.random.default_rng(3).normal(size=shape)
+    valid = np.ones(shape, bool)
+
+    out, gains = band_gain(plane + noise, displacement, valid, pixel_size_m=90.0)
+
+    assert (gains < 0.2).all()
+    interior = (slice(150, 250), slice(150, 250))
+    residual = out[interior] - plane[interior]
+    assert np.abs(residual - residual.mean()).std() < 0.2 * noise.std()
+
+
+def test_band_gain_leaves_no_value_where_the_correction_has_none():
+    shape = (200, 200)
+    correction = _smooth_field(shape, 10, 4)
+    correction[:, :20] = np.nan
+    valid = np.ones(shape, bool)
+
+    out, _ = band_gain(correction, correction.copy(), valid, pixel_size_m=90.0)
+
+    assert np.isnan(out[:, :20]).all()
+    assert np.isfinite(out[:, 20:]).all()

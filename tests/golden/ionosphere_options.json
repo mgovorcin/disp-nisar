@@ -12,6 +12,7 @@
   "epoch_outage_ratio": 0.5,
   "epoch_outage_sigma_m": 2000.0,
   "filtering": {
+    "band_gain": false,
     "donor_erosion_px": null,
     "filling_method": "nearest",
     "guide_filter_method": "median_gaussian",

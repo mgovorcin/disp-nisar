@@ -136,6 +136,15 @@ class IonosphereFilterOptions(YamlModel):
             " largest piece's area"
         ),
     )
+    band_gain: bool = Field(
+        False,
+        description=(
+            "Scale each band of the correction below 10 km by the share of it found"
+            " in the same date's displacement: the regression slope of displacement"
+            " on correction in that band, clipped to 0-1. The correction above 10 km"
+            " is unchanged"
+        ),
+    )
 
     @field_validator("sigma_m")
     @classmethod

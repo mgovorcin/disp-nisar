@@ -5,6 +5,7 @@ chosen ionosphere and non-dispersive signal, so the correction must return that
 ionosphere. Only the unwrapper is replaced, since these phases do not wrap.
 """
 
+import json
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -786,3 +787,19 @@ def test_mask_epoch_outage_off_keeps_the_bad_area_in_the_donors(stack):
 def test_mask_epoch_outage_is_a_no_op_on_a_coherent_stack(stack):
     run_main_diff_estimation(**stack, options=_options(mask_epoch_outage=True))
     assert not list((stack["out_dir"] / "masks").glob("*_outage.tif"))
+
+
+def test_band_gain_keeps_the_correction_on_a_frame_too_small_to_measure_it(
+    stack, unwrap_calls, tmp_path
+):
+    plain = run_main_diff_estimation(**stack, options=_robust_options())
+    expected = [_read(p) for p in plain]
+    stack["out_dir"] = tmp_path / "iono_gain"
+
+    outputs = run_main_diff_estimation(**stack, options=_robust_options(band_gain=True))
+
+    for path, before in zip(outputs, expected, strict=True):
+        with rasterio.open(path) as ds:
+            gains = json.loads(ds.tags()["ionosphere_band_gains"])
+        assert gains == [1.0] * 5
+        np.testing.assert_allclose(_read(path), before, atol=1e-6)
