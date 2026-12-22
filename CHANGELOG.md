@@ -27,6 +27,8 @@
   acquisitions that A and B share. With `ionosphere_options.compressed_pairs` it also
   uses the pairs with a compressed SLC epoch, masked by the intersection of the real
   acquisitions' masks.
+- The shipped forward algorithm parameters set
+  `ionosphere_options.compressed_pairs: true`.
 - `ionosphere_options.n_workers` runs `main_diff` pairs, inversion windows and
   per-output filtering in parallel processes, with the same output.
 - The shipped historical and forward algorithm parameters set
