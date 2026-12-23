@@ -509,3 +509,98 @@ def filter_ionosphere_robust(
     if flagged is not None and flagged.any():
         out = np.where(flagged, surface, out).astype(np.float32)
     return out
+
+
+BAND_GAIN_SIGMAS_M = (500.0, 1000.0, 2000.0, 5000.0, 10000.0)
+_BAND_GAIN_PIXEL_M = 90.0
+_BAND_GAIN_MIN_SUPPORT = 0.05
+
+
+def _bands(
+    values: np.ndarray, valid: np.ndarray, sigmas_px: Iterable[float]
+) -> list[np.ndarray]:
+    """Differences of successive normalized Gaussian means of ``values`` on ``valid``.
+
+    Returns one field per band (finest first) and, last, the coarsest mean.
+    """
+    weight = valid.astype(np.float64)
+    data = np.where(valid, values, 0.0)
+    means = [np.where(valid, values, np.nan)]
+    for sigma in sigmas_px:
+        num = ndimage.gaussian_filter(data, sigma, mode="constant", truncate=3.0)
+        den = ndimage.gaussian_filter(weight, sigma, mode="constant", truncate=3.0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            means.append(np.where(den > 0, num / den, np.nan))
+    return [means[i] - means[i + 1] for i in range(len(means) - 1)] + [means[-1]]
+
+
+def band_gain(
+    correction: np.ndarray,
+    displacement: np.ndarray,
+    valid: np.ndarray,
+    pixel_size_m: float,
+    sigmas_m: tuple[float, ...] = BAND_GAIN_SIGMAS_M,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Keep of each band of a correction only the share found in the displacement.
+
+    Both fields are averaged to about 90 m and split into bands with normalized
+    Gaussians of widths ``sigmas_m``. Per band, the gain is the least-squares slope of
+    the displacement on the correction over ``valid``, clipped to [0, 1]. The
+    correction's bands are scaled by their gains; what is coarser than the widest
+    width is kept. The change is added to the full-resolution correction.
+
+    Parameters
+    ----------
+    correction, displacement : np.ndarray
+        One date's correction and uncorrected displacement on the same grid, in the
+        same units. NaN = no value.
+    valid : np.ndarray
+        Pixels whose displacement is trusted for the regression.
+    pixel_size_m : float
+        Grid spacing, in meters.
+    sigmas_m : tuple[float, ...]
+        Band edges as Gaussian standard deviations, in meters, increasing.
+
+    Returns
+    -------
+    np.ndarray
+        The scaled correction, NaN where ``correction`` is NaN.
+    np.ndarray
+        The gain of each band, finest first. All 1 when no pixel has kernel support
+        at every width, e.g. a footprint much smaller than the widest width.
+
+    """
+    correction = np.asarray(correction, dtype=np.float32)
+    displacement = np.asarray(displacement, dtype=np.float32)
+    looks = max(1, int(round(_BAND_GAIN_PIXEL_M / pixel_size_m)))
+    has_c = np.isfinite(correction)
+    use = np.asarray(valid, dtype=bool) & has_c & np.isfinite(displacement)
+    c_low, _ = _block_mean(correction, has_c, looks)
+    d_low, _ = _block_mean(displacement, use, looks)
+    _, u_count = _block_mean(np.ones(correction.shape, np.float32), use, looks)
+    full = looks * looks
+    sample = (u_count >= full / 2) & np.isfinite(d_low) & np.isfinite(c_low)
+    sigmas_px = [s / (pixel_size_m * looks) for s in sigmas_m]
+    for sigma in sigmas_px:
+        support = ndimage.gaussian_filter(
+            sample.astype(np.float64), sigma, mode="constant", truncate=3.0
+        )
+        sample &= support > _BAND_GAIN_MIN_SUPPORT
+    gains = np.ones(len(sigmas_px))
+    if not sample.any():
+        logger.warning("Band gain: no pixel has support at every width; gains stay 1")
+    else:
+        d_bands = _bands(d_low, sample, sigmas_px)[:-1]
+        c_bands = _bands(c_low, sample, sigmas_px)[:-1]
+        for i, (db, cb) in enumerate(zip(d_bands, c_bands, strict=True)):
+            power = float(np.mean(cb[sample] ** 2))
+            if power > 0:
+                gains[i] = np.clip(np.mean(db[sample] * cb[sample]) / power, 0.0, 1.0)
+    footprint = np.isfinite(c_low)
+    c_full_bands = _bands(c_low, footprint, sigmas_px)[:-1]
+    delta = sum((g - 1.0) * b for g, b in zip(gains, c_full_bands, strict=True))
+    delta = np.where(np.isfinite(delta), delta, 0.0)
+    delta_full = ndimage.zoom(delta, looks, order=1, mode="nearest", grid_mode=True)
+    delta_full = delta_full[: correction.shape[0], : correction.shape[1]]
+    out = np.where(has_c, correction + delta_full, np.nan)
+    return out.astype(np.float32), gains
